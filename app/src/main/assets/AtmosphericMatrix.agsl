@@ -1,0 +1,117 @@
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uCellSize;
+uniform float uTimePhase;
+uniform float uWeatherMode;
+uniform float uOperatorMode;
+uniform float2 uTilt;
+uniform float2 uRippleOrigin;
+uniform float uRippleAge;
+uniform float uMatrixScrim;
+uniform float uAtlasTile;
+layout(color) uniform half4 uStop0;
+layout(color) uniform half4 uStop1;
+layout(color) uniform half4 uStop2;
+layout(color) uniform half4 uStop3;
+layout(color) uniform half4 uStop4;
+uniform shader uDigitAtlas;
+
+half3 sampleSpectrum(float position) {
+    float stop = clamp(position, 0.0, 1.0) * 4.0;
+    if (stop < 1.0) return mix(uStop0.rgb, uStop1.rgb, half(stop));
+    if (stop < 2.0) return mix(uStop1.rgb, uStop2.rgb, half(stop - 1.0));
+    if (stop < 3.0) return mix(uStop2.rgb, uStop3.rgb, half(stop - 2.0));
+    return mix(uStop3.rgb, uStop4.rgb, half(stop - 3.0));
+}
+
+float spectrumPosition(float2 uv) {
+    float phase = (clamp(uTimePhase, 0.0, 1.0) - 0.65) * 0.18;
+    return uv.y + phase + uTilt.y * 0.06 + uTilt.x * (uv.x - 0.5) * 0.05;
+}
+
+float hash21(float2 point) {
+    point = fract(point * float2(123.34, 456.21));
+    point += dot(point, point + 45.32);
+    return fract(point.x * point.y);
+}
+
+float rippleEnergy(float2 cellCenter) {
+    if (uRippleAge < 0.0 || uRippleAge >= 1.55) return 0.0;
+    float distanceToWave = length(cellCenter - uRippleOrigin) - uRippleAge * uResolution.x * 1.15;
+    float band = distanceToWave / (uCellSize * 3.2);
+    if (abs(band) > 3.0) return 0.0;
+    return exp(-band * band) * (1.0 - smoothstep(0.0, 1.55, uRippleAge));
+}
+
+half4 main(float2 fragCoord) {
+    float2 uv = fragCoord / uResolution;
+    half3 sky = sampleSpectrum(spectrumPosition(uv));
+    float2 cell = floor(fragCoord / uCellSize);
+    float2 cellUv = fract(fragCoord / uCellSize);
+    float2 cellCenter = (cell + 0.5) * uCellSize;
+    half3 cellColor = sampleSpectrum(spectrumPosition(cellCenter / uResolution));
+    float luma = dot(float3(cellColor), float3(0.299, 0.587, 0.114));
+    float ripple = rippleEnergy(cellCenter);
+
+    float2 vectorCell = cell;
+    float tick = floor(6.0 * uTime);
+    float weatherFade = 1.0;
+    float rainHead = 0.0;
+    if (uWeatherMode > 3.5) {
+        vectorCell -= floor(uTime * float2(6.5, 2.0));
+        tick = floor(3.0 * uTime);
+    } else if (uWeatherMode > 2.5) {
+        vectorCell.y += floor(sin(uTime * 0.8 + cell.x * 0.3) * 1.5);
+        tick = floor(2.0 * uTime);
+        weatherFade = 0.74 + 0.13 * sin(cellCenter.y / uResolution.y * 6.0 + uTime * 0.6);
+    } else if (uWeatherMode > 1.5) {
+        tick = floor(5.0 * uTime);
+        weatherFade = 0.90;
+    } else if (uWeatherMode > 0.5) {
+        tick = floor(2.2 * uTime);
+        if (hash21(float2(cell.x, 3.0)) >= 0.38) {
+            float fall = uTime * (4.0 + floor(hash21(float2(cell.x, 7.1)) * 6.0));
+            vectorCell.y -= floor(fall);
+            float streak = fract((cell.y - fall + hash21(float2(cell.x, 17.7)) * 19.0) / 19.0);
+            float lead = clamp((streak - 0.62) / 0.38, 0.0, 1.0);
+            rainHead = lead * lead * 0.27;
+            tick = 0.0;
+        }
+    }
+
+    float seed = hash21(vectorCell + float2(tick * 0.03, ripple * 9.0));
+    float mask = 0.0;
+    if (uOperatorMode < 0.5) {
+        float digit = floor(clamp(luma * 7.0 + seed * 3.0 + ripple * 5.0, 0.0, 9.99));
+        float2 atlasPoint = float2(digit + cellUv.x, cellUv.y) * uAtlasTile;
+        mask = float(uDigitAtlas.eval(atlasPoint).a);
+    } else if (uOperatorMode < 1.5) {
+        float radius = 0.12 + luma * 0.22 + seed * 0.08 + ripple * 0.16;
+        float dist = length(cellUv - 0.5);
+        mask = 1.0 - smoothstep(radius - 0.025, radius + 0.025, dist);
+    } else if (uOperatorMode < 2.5) {
+        float thickness = (0.09 + luma * 0.22 + ripple * 0.22) * 0.5;
+        float windOffset = uWeatherMode > 3.5 ? (seed - 0.5) * 0.20 : 0.0;
+        float scan = abs(cellUv.y - 0.5 - windOffset);
+        float lateral = smoothstep(0.04, 0.08, min(cellUv.x, 1.0 - cellUv.x));
+        mask = lateral * (1.0 - smoothstep(thickness - 0.025, thickness + 0.025, scan));
+    } else if (seed > 0.46 - ripple * 0.32) {
+        float2 grain = 0.5 + (float2(seed, hash21(cell.yx)) - 0.5) * 0.6;
+        float grainRadius = ripple > 0.2 ? 0.078 : 0.053;
+        float2 distanceToGrain = abs(cellUv - grain);
+        mask = 1.0 - smoothstep(grainRadius - 0.016, grainRadius + 0.016,
+                               max(distanceToGrain.x, distanceToGrain.y));
+    }
+
+    half3 ink = luma > 0.42 ? half3(1.0, 0.98, 0.94) : half3(0.76, 0.85, 0.98);
+    float opacity = (0.11 + 0.17 * luma) * weatherFade + rainHead + ripple * 0.38;
+    half3 composite = mix(sky, ink, half(clamp(mask * opacity, 0.0, 0.65)));
+
+    if (uMatrixScrim > 0.0) {
+        float2 delta = (fragCoord - uResolution * float2(0.5, 0.48)) / uResolution.y;
+        float edge = clamp((length(delta) - 0.08) / 0.64, 0.0, 1.0);
+        float shade = min(1.0, uMatrixScrim) * mix(1.0, 0.58, edge);
+        composite = mix(composite, uStop0.rgb * half(0.65), half(shade));
+    }
+    return half4(composite, 1.0);
+}

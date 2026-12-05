@@ -1,0 +1,19 @@
+{
+  "courses": [
+    {
+      "title": "设计方法", "dayOfWeek": 1, "startNode": 1, "endNode": 2,
+      "weeks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      "location": "二教 205", "instructor": "", "shortCode": "", "note": "", "confidence": 0.99
+    },
+    {
+      "title": "媒介研究", "dayOfWeek": 1, "startNode": 2, "endNode": 3,
+      "weeks": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+      "location": "一教 308", "instructor": "", "shortCode": "", "note": "", "confidence": 0.79
+    },
+    {
+      "title": "摄影基础", "dayOfWeek": 3, "startNode": 5, "endNode": 6,
+      "weeks": [1, 3, 5, 7, 9, 11, 13, 15],
+      "location": "实训楼 21", "instructor": "", "shortCode": "", "note": "", "confidence": 0.96
+    }
+  ]
+}

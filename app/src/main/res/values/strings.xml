@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">ORDO</string>
+    <string name="widget_ticket">下一节光谱票</string>
+    <string name="widget_timeline">全日光谱条</string>
+    <string name="widget_ddl">考试与待办面板</string>
+    <style name="Theme.Ordo" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowBackground">#0A1633</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#EBAE7E</item>
+    </style>
+</resources>
