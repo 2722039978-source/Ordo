@@ -16,7 +16,7 @@ object EduSystemDetector {
     private val icsStart = Regex("(?im)^BEGIN:VCALENDAR\\s*$")
     private val eamsActivity = Regex("(?i)\\bnew\\s+TaskActivity\\s*\\(")
     private val legacyTable = Regex("(?i)\\bid\\s*=\\s*[\"']?Table1(?=[\\s\"'>]|$)")
-    private val qiangZhiMarkup = Regex("(?i)\\b(?:kbtable|kbcontent)\\b")
+    private val qiangZhiMarkup = Regex("(?i)\\b(?:kbtable|kbcontent1?)\\b")
     private val kingosoftMarkup = Regex("(?i)\\btable\\b[^>]*(?:id\\s*=\\s*[\"']?kcb(?=[\\s\"'>])|class\\s*=\\s*[^>]*\\bdatagrid\\b)")
     private val urpAction = Regex("(?i)xkaction\\.do[^\"'\\s]*actiontype=6\\b")
     private val urpMarkup = Regex("(?is)<table\\b[^>]*(?:\\bid\\s*=\\s*[\"']?(?:cwtable|user)(?=[\\s\"'>])|\\bclass\\s*=\\s*[\"']?[^>]*\\bdisplaytag\\b)")
@@ -55,7 +55,7 @@ object EduSystemDetector {
             token.endsWith(".ics") || value in setOf("ics_calendar", "text/calendar") -> ImportSourceFormat.ICS
             "xskbcx_cxxsgrkb" in value || "/jwglxt/kbcx/" in value -> ImportSourceFormat.ZHENGFANG_V9
             "xskbcx.aspx" in value -> ImportSourceFormat.ZHENGFANG_LEGACY
-            "/jsxsd/xskb/" in value || "getkbcxazc" in value -> ImportSourceFormat.QIANGZHI
+            "/jsxsd/xskb/" in value || "/xxgcxy_jsxsd/xskb/" in value || "getkbcxazc" in value -> ImportSourceFormat.QIANGZHI
             "/sys/wdkb/" in value || "xsllsykb.do" in value -> ImportSourceFormat.WISEDU
             "/eams/" in value && "coursetable" in value -> ImportSourceFormat.SHUWEI
             "ajaxstudentschedule" in value || "thissemestercurriculum" in value || urpAction.containsMatchIn(value) -> ImportSourceFormat.URP

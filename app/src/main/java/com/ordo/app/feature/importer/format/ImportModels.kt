@@ -61,6 +61,8 @@ data class ImportedSchedulePayload(
     val sectionTimes: List<SectionTimeSlot> = emptyList(),
     val exams: List<ImportedCalendarExam> = emptyList(),
     val warnings: List<String> = emptyList(),
+    val campusTermCode: String? = null,
+    val xiAnCampus: Boolean = false,
 )
 
 internal const val MAX_SCHEDULE_WEEKS = 53

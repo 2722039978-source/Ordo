@@ -79,10 +79,15 @@ internal fun ImportReview(
     var acknowledged by remember(payload) { mutableStateOf(emptyMap<Int, Set<String>>()) }
     var editing by remember(payload) { mutableStateOf<Int?>(null) }
     var expandedWarnings by remember(payload) { mutableStateOf(false) }
-    val targetTerm = parseDateOrNull(payload.termStartDate) ?: currentTerm
-    val reviewSections = payload.sectionTimes.ifEmpty { sections }
-    val fixedExisting = remember(existing, targetTerm, currentTerm, sections) {
-        existingForImportTerm(existing, currentTerm, targetTerm, sections)
+    var editingSchoolTiming by remember(payload) { mutableStateOf(false) }
+    var importedMonday by remember(payload) { mutableStateOf(parseDateOrNull(payload.termStartDate)) }
+    var sectionOverrides by remember(payload) { mutableStateOf(payload.sectionTimes) }
+    val targetTerm = importedMonday ?: currentTerm
+    val reviewSections = remember(sections, sectionOverrides) { mergeReviewSections(sections, sectionOverrides) }
+    val validSections = remember(reviewSections) { validReviewSections(reviewSections) }
+    val fixedExisting = remember(existing, targetTerm, currentTerm, sections, reviewSections) {
+        val updated = existing.map { it.followReviewSections(sections, reviewSections) }
+        existingForImportTerm(updated, currentTerm, targetTerm, reviewSections)
     }
     val selected = rows.filter { it.selected }
     val alerts = remember(selected, fixedExisting, reviewSections) {
@@ -112,12 +117,22 @@ internal fun ImportReview(
             if (pending > 0) ImportMessage("$pending 项待核对", alertColor)
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (payload.warnings.isNotEmpty() || payload.termStartDate != null || payload.sectionTimes.isNotEmpty()) item {
+            if (payload.xiAnCampus) item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp)) {
+                    ImportMessage(listOfNotNull(payload.campusTermCode, importedMonday?.let { "第 1 周周一 · $it" })
+                        .joinToString(" · ").ifBlank { "西安工商学院教务" })
+                    if (importedMonday == null) ImportMessage("请填写本学期第 1 周的周一日期", alertColor)
+                    if (sectionOverrides.isEmpty()) ImportMessage("当前使用应用中的作息时间，可按校方时间表调整。")
+                    TextButton(onClick = { editingSchoolTiming = true }, enabled = !writing) { Text("学期与作息") }
+                }
+            }
+            if (!validSections) item { ImportMessage("作息表有重叠或无效时间", alertColor) }
+            if (payload.warnings.isNotEmpty() || importedMonday != null || sectionOverrides.isNotEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     val details = listOfNotNull(
-                        payload.termStartDate?.let { "开学周 · $it" },
+                        importedMonday?.takeUnless { payload.xiAnCampus }?.let { "开学周 · $it" },
                         payload.totalWeeks?.let { "$it 周" },
-                        payload.sectionTimes.takeIf { it.isNotEmpty() }?.let { "${it.size} 节作息时间" },
+                        sectionOverrides.takeIf { it.isNotEmpty() }?.let { "${it.size} 节作息时间" },
                     )
                     if (details.isNotEmpty()) ImportMessage(details.joinToString("  ·  "))
                     payload.warnings.take(if (expandedWarnings) 80 else 3).forEach { ImportMessage(it, alertColor) }
@@ -202,11 +217,25 @@ internal fun ImportReview(
                 onSubmit(payload.copy(
                     courses = selected.map { it.course },
                     exams = payload.exams.filterIndexed { index, _ -> index !in examsOff },
+                    termStartDate = importedMonday?.toString(),
+                    sectionTimes = sectionOverrides,
                 ))
             },
-            enabled = pending == 0 && selected.size + examCount > 0 && !writing,
+            enabled = pending == 0 && selected.size + examCount > 0 && !writing && validSections &&
+                (!payload.xiAnCampus || importedMonday != null),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (writing) "正在写入课表" else "写入课表 · ${selected.size + examCount} 项") }
+    }
+    if (editingSchoolTiming) XiAnImportTiming(importedMonday, reviewSections, onDismiss = { editingSchoolTiming = false }) { monday, table ->
+        val previousByNode = reviewSections.associateBy(SectionTimeSlot::node)
+        val changes = table.filter { previousByNode[it.node] != it }
+        if (changes.isNotEmpty()) {
+            rows = rows.map { it.copy(course = it.course.followReviewSections(reviewSections, table)) }
+            sectionOverrides = mergeReviewSections(sectionOverrides, changes)
+        }
+        if (changes.isNotEmpty() || importedMonday != monday) acknowledged = emptyMap()
+        importedMonday = monday
+        editingSchoolTiming = false
     }
     val editCourse = rows.firstOrNull { it.id == editing }
     if (editCourse != null) Dialog(onDismissRequest = { editing = null }) {

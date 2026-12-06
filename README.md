@@ -29,12 +29,19 @@ Kyoto Dusk 是默认色票。天空以五个固定色标垂直渐变，叠加可
 
 ## 安装与构建
 
-在 [Releases](https://github.com/2722039978-source/Ordo/releases) 下载 Debug APK。最低支持 Android 8.0（API 26）。
+在 [Releases](https://github.com/2722039978-source/Ordo/releases) 下载 APK。自 v1.1.0 起，公开 APK 使用 R8 和资源裁剪，并沿用 v1.0.0 的安装签名。最低支持 Android 8.0（API 26）。
 
 本地构建使用 JDK 17 或 21、Android SDK Platform 35 和 Build-Tools 36.0.0。设置 `ANDROID_HOME` 或在本机 `local.properties` 中填写 `sdk.dir`。
 
 ```sh
 ./gradlew testDebugUnitTest assembleDebug
+./gradlew assembleRelease
 ```
+
+本地 `assembleRelease` 生成待签名的优化 APK。
+
+## 课表导入
+
+西安工商学院可从教务导入选择学校入口，在内置浏览器登录后打开学生课表，选择学期并读取。核对页会显示教务周历中的第 1 周周一，可手动补填日期并按学校作息调整各节时间。课表备注中的未排课项目会保留为核对提示。
 
 课程支持教务 WebView、文件、AI 识图和手动导入。默认 AI 识图使用离线演示，自有 HTTPS Chat Completions 服务可通过本机 `local.properties` 的 `vision.endpoint`、`vision.model` 和 `vision.apiKey` 配置。

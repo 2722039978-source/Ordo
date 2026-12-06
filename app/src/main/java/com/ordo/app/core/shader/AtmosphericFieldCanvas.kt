@@ -22,6 +22,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -43,8 +44,7 @@ import com.ordo.app.core.designsystem.FieldOperator
 import com.ordo.app.core.domain.WeatherVector
 import java.io.IOException
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlin.math.abs
+import kotlinx.coroutines.flow.collectLatest
 
 /** Position in the field's local pixels and launch time from [SystemClock.elapsedRealtime]. */
 data class RippleEvent(val center: Offset, val launchedMillis: Long)
@@ -55,12 +55,13 @@ fun AtmosphericFieldCanvas(
     operator: FieldOperator,
     cellDp: Int,
     weather: WeatherVector,
-    timePhase: Float,
-    matrixScrim: Float,
-    ripple: RippleEvent?,
-    interacting: Boolean,
+    timePhaseProvider: () -> Float,
+    matrixScrimProvider: () -> Float,
+    rippleProvider: () -> RippleEvent?,
+    interactionActiveProvider: () -> Boolean,
     modifier: Modifier = Modifier,
-    onTiltChanged: ((Offset) -> Unit)? = null,
+    onTiltChanged: (Offset) -> Unit,
+    onRefreshDemandChanged: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -90,6 +91,10 @@ fun AtmosphericFieldCanvas(
     val sensor = remember(context) { AtmosphericTiltSensor(context) }
     val motionPolicy = remember { mutableStateOf(MotionPolicy.FROZEN) }
     val tiltCallback = rememberUpdatedState(onTiltChanged)
+    val refreshDemandCallback = rememberUpdatedState(onRefreshDemandChanged)
+    val currentWeather = rememberUpdatedState(weather)
+    val currentRippleProvider = rememberUpdatedState(rippleProvider)
+    val currentInteraction = rememberUpdatedState(interactionActiveProvider)
 
     DisposableEffect(context, lifecycle, rotation, inspection) {
         if (!inspection) {
@@ -106,7 +111,7 @@ fun AtmosphericFieldCanvas(
                     else -> MotionPolicy.PAUSED
                 }
                 if (started && !reduceMotion) sensor.start(rotation) else sensor.stop()
-                if (reduceMotion && motion.resetTilt()) tiltCallback.value?.invoke(Offset.Zero)
+                if (reduceMotion && motion.resetTilt()) tiltCallback.value(Offset.Zero)
             }
 
             val lifecycleObserver = LifecycleEventObserver { _, _ -> refreshPolicy() }
@@ -136,25 +141,32 @@ fun AtmosphericFieldCanvas(
         }
     }
 
-    LaunchedEffect(motionPolicy.value, weather, ripple, interacting) {
-        if (motionPolicy.value != MotionPolicy.RUNNING) return@LaunchedEffect
+    val policy = motionPolicy.value
+    LaunchedEffect(policy) {
+        if (policy != MotionPolicy.RUNNING) {
+            refreshDemandCallback.value(false)
+            return@LaunchedEffect
+        }
         var previousFrame = 0L
-        while (isActive) {
-            withFrameNanos { frameNanos ->
-                if (previousFrame != 0L) {
-                    val deltaSeconds = ((frameNanos - previousFrame) / 1_000_000_000f).coerceIn(0f, 0.25f)
-                    motion.seconds += deltaSeconds
-                    if (motion.advanceTilt(sensor, deltaSeconds)) {
-                        tiltCallback.value?.invoke(Offset(motion.tiltX, motion.tiltY))
+        snapshotFlow {
+            currentInteraction.value() || currentWeather.value == WeatherVector.RAIN ||
+                motion.needsTiltFrame(sensor.target) || currentRippleProvider.value() != null
+        }.collectLatest { active ->
+            refreshDemandCallback.value(active)
+            while (true) {
+                withFrameNanos { frameNanos ->
+                    if (previousFrame != 0L) {
+                        val deltaSeconds = ((frameNanos - previousFrame) / 1_000_000_000f).coerceIn(0f, 0.25f)
+                        motion.seconds += deltaSeconds
+                        if (motion.advanceTilt(sensor.target, deltaSeconds)) {
+                            tiltCallback.value(Offset(motion.tiltX, motion.tiltY))
+                        }
                     }
+                    previousFrame = frameNanos
+                    motion.frameMillis.longValue = SystemClock.elapsedRealtime()
                 }
-                previousFrame = frameNanos
-                motion.frameMillis.longValue = SystemClock.elapsedRealtime()
-            }
-            val rippleActive = ripple != null &&
-                AtmosphericOptics.rippleAge(ripple.launchedMillis, motion.frameMillis.longValue) >= 0f
-            if (!interacting && weather != WeatherVector.RAIN && !rippleActive) {
-                delay(150L)
+                // The next vsync lands near 30 fps. New activity cancels this idle wait.
+                if (!active) delay(28L)
             }
         }
     }
@@ -168,8 +180,9 @@ fun AtmosphericFieldCanvas(
         frame.cellPx = (cellDp * density).coerceAtLeast(1f)
         frame.operator = operator
         frame.weather = weather
-        frame.timePhase = timePhase
-        frame.scrim = matrixScrim
+        frame.timePhase = timePhaseProvider()
+        frame.scrim = matrixScrimProvider()
+        val ripple = rippleProvider()
         if (ripple != null) {
             frame.rippleX = ripple.center.x
             frame.rippleY = ripple.center.y
@@ -197,27 +210,37 @@ private class FieldMotion {
     val frameMillis = mutableLongStateOf(SystemClock.elapsedRealtime())
     private val roll = TiltSpring()
     private val pitch = TiltSpring()
+    private val settledTilt = mutableStateOf<Offset?>(Offset.Zero)
     var seconds = 0f
     var tiltX = 0f
         private set
     var tiltY = 0f
         private set
 
-    fun advanceTilt(sensor: AtmosphericTiltSensor, delta: Float): Boolean {
-        val nextX = roll.advance(sensor.x, delta)
-        val nextY = pitch.advance(sensor.y, delta)
-        if (abs(tiltX - nextX) < 0.015f && abs(tiltY - nextY) < 0.015f) return false
-        tiltX = nextX
-        tiltY = nextY
-        return true
+    fun needsTiltFrame(target: Offset): Boolean = settledTilt.value != target
+
+    fun advanceTilt(target: Offset, delta: Float): Boolean {
+        if (!needsTiltFrame(target)) return false
+        val previousX = tiltX
+        val previousY = tiltY
+        settledTilt.value = null
+        tiltX = roll.advance(target.x, delta)
+        tiltY = pitch.advance(target.y, delta)
+        if (roll.isSettled(target.x) && pitch.isSettled(target.y)) snapTilt(target)
+        return tiltX != previousX || tiltY != previousY
     }
 
     fun resetTilt(): Boolean {
         val changed = tiltX != 0f || tiltY != 0f
-        roll.reset()
-        pitch.reset()
-        tiltX = 0f
-        tiltY = 0f
+        snapTilt(Offset.Zero)
         return changed
+    }
+
+    private fun snapTilt(target: Offset) {
+        roll.snapTo(target.x)
+        pitch.snapTo(target.y)
+        tiltX = target.x
+        tiltY = target.y
+        settledTilt.value = target
     }
 }

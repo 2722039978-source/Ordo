@@ -1,12 +1,114 @@
 // App-owned extraction code. It runs only after the user requests a capture.
 (() => {
     "use strict";
-    if (window.location.origin !== expectedOrigin || window.location.protocol !== "https:") return false;
+    if (window.location.origin !== expectedOrigin ||
+        (!schoolTimetable && window.location.protocol !== "https:")) return false;
     const tableIds = "#Table1,#kbtable,#kcb,#kblist_table,#kbgrid_table_0,table[id^='kbgrid_table'],table.datagrid,table.courseTable,table.timetable";
     const privateNodes = 'form,input,select,textarea,button,label,script,audio,video,iframe,object,embed,img,svg,style,link,meta,template,[hidden],[aria-hidden="true"],.account,.studentInfo,.student-info,.userInfo,.user-info,[id*="username" i],[id*="password" i],[class*="studentid" i],[class*="account-info" i]';
     const privateText = /(?:学号|学生姓名|登录账号|账号|账户|密码|手机号|身份证|student\s*(?:id|name)|user\s*name|password)\s*(?:[:：]|\s+\S)/i;
     const safeAttributes = /^(id|class|rowspan|colspan|title|data-(?:day|week|node|period|section|type|course))$/i;
     const weekday = /^(?:周|星期)?[一二三四五六日天]$|^(?:mon|tue|wed|thu|fri|sat|sun)(?:day)?$/i;
+    function captureSchool() {
+        const table = document.querySelector("table#kbtable");
+        const form = document.querySelector("form#Form1");
+        const termPattern = /^20\d{2}-20\d{2}-[123]$/;
+        const datePattern = /^20\d{2}年\d{1,2}月\d{1,2}日?$/;
+        const selector = form?.querySelector("select#xnxq01id");
+        const week = form?.querySelector("select#zc");
+        const asSubmitted = select => {
+            if (!select) return true;
+            const options = Array.from(select.options);
+            const serverOption = options.filter(option => option.defaultSelected).pop() || options[0];
+            return !serverOption || serverOption.value === select.value;
+        };
+        const term = termPattern.test(selector?.value || "") ? selector.value : null;
+        const weekValue = /^\d{1,2}$/.test(week?.value || "") ? Number(week.value) : null;
+        const school = {
+            term,
+            selectedWeek: weekValue >= 1 && weekValue <= 53 ? weekValue : null,
+            termPending: !asSubmitted(selector) || !asSubmitted(week),
+            compact: Boolean(form?.querySelector("input#sfFD") && !form.querySelector("input#sfFD").checked),
+            empty: Boolean(table && (table.rows.length <= 1 || table.rows.length === 2 &&
+                /^备注\s*[:：]?$/.test(table.rows[1]?.cells[0]?.textContent.trim() || "")))
+        };
+        const html = table ? cleanedTable(table) : "";
+        window[resultKey] = { html, sources: [], ready: false, school };
+        const finish = calendar => {
+            if (!window[resultKey] || location.origin !== expectedOrigin) return;
+            window[resultKey] = { html, sources: [], ready: true, school: { ...school, ...calendar } };
+        };
+        if (!term || school.termPending || school.empty || !html) {
+            finish(null);
+            return true;
+        }
+
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), 3500);
+        const calendarUrl = new URL(schoolCalendarPath, expectedOrigin);
+        const formFields = () => new URLSearchParams({ xnxq01id: term });
+
+        async function calendarDocument(method) {
+            const url = new URL(calendarUrl);
+            if (method === "GET") url.search = formFields().toString();
+            const response = await fetch(url, {
+                method,
+                body: method === "POST" ? formFields() : undefined,
+                credentials: "same-origin", mode: "same-origin", redirect: "error", cache: "no-store",
+                signal: abort.signal
+            });
+            if (!response.ok) return null;
+            const charset = response.headers.get("content-type")?.match(/charset\s*=\s*["']?([\w-]+)/i)?.[1];
+            let decoder;
+            try { decoder = new TextDecoder(charset || "utf-8"); } catch (_) { return null; }
+            const text = await boundedText(response, decoder);
+            if (!text || /<input[^>]*type\s*=\s*["']?password/i.test(text)) return null;
+            // DOMParser may fetch images or iframes in inert documents. Retain only calendar structures.
+            const markup = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, "")
+                .replace(/<\/?([\w:-]+)\b[^>]*>/g, (tag, name) =>
+                    /^(?:form|select|option|table|thead|tbody|tfoot|tr|td|th)$/i.test(name) ? tag : "");
+            return new DOMParser().parseFromString(markup, "text/html");
+        }
+
+        function calendarDate(doc) {
+            for (const calendarTable of doc.querySelectorAll("table")) {
+                let mondayColumn = -1;
+                for (const row of calendarTable.rows) {
+                    const cells = Array.from(row.cells);
+                    const dayColumn = cells.findIndex(cell => /^(?:星期|周)一$/.test(cell.textContent.trim()));
+                    if (dayColumn !== -1) {
+                        mondayColumn = dayColumn;
+                        continue;
+                    }
+                    const weekOne = cells.slice(0, 2).findIndex(cell => /^(?:第\s*)?(?:1|一)\s*周?$/.test(cell.textContent.trim()));
+                    if (weekOne === -1) continue;
+                    const dated = mondayColumn > weekOne ? cells[mondayColumn] :
+                        cells.slice(weekOne + 1).find(cell => datePattern.test(cell.getAttribute("title")?.trim() || ""));
+                    const mondayTitle = dated?.getAttribute("title")?.trim();
+                    if (mondayTitle && datePattern.test(mondayTitle)) return mondayTitle;
+                }
+            }
+            return null;
+        }
+
+        (async () => {
+            let result = await calendarDocument("GET");
+            let returnedTerm = result?.querySelector("select#xnxq01id")?.value;
+            let mondayTitle = returnedTerm === term ? calendarDate(result) : null;
+            const calendarForm = result?.querySelector("select#xnxq01id")?.closest("form");
+            const action = new URL(calendarForm?.getAttribute("action") || schoolCalendarPath, calendarUrl);
+            if (!mondayTitle && calendarForm?.method === "post" && action.origin === expectedOrigin &&
+                action.pathname === schoolCalendarPath && !action.search && !action.username && !action.password) {
+                result = await calendarDocument("POST");
+                returnedTerm = result?.querySelector("select#xnxq01id")?.value;
+                mondayTitle = returnedTerm === term ? calendarDate(result) : null;
+            }
+            return mondayTitle ? { calendarTerm: returnedTerm, mondayTitle } : null;
+        })().then(finish, () => finish(null)).finally(() => clearTimeout(timer));
+        return true;
+    }
+
+    if (schoolTimetable) return captureSchool();
+
     const documents = [document];
     for (const current of documents) {
         for (const frame of Array.from(current.querySelectorAll('iframe,frame')).slice(0, 12)) {
@@ -164,10 +266,9 @@
             })) : []
         })) : [] };
     }
-    async function boundedJson(response) {
+    async function boundedText(response, decoder) {
         if (!response.ok || !response.body) return null;
         const reader = response.body.getReader();
-        const decoder = new TextDecoder();
         let size = 0;
         let text = '';
         try {
@@ -178,8 +279,13 @@
                 if (size > 480000) return null;
                 text += decoder.decode(next.value, { stream: true });
             }
-            return JSON.parse(text + decoder.decode());
+            return text + decoder.decode();
         } finally { try { await reader.cancel(); } catch (_) { } }
+    }
+
+    async function boundedJson(response) {
+        const text = await boundedText(response, new TextDecoder());
+        return text == null ? null : JSON.parse(text);
     }
 
     window[resultKey] = { html, sources: [], ready: false };

@@ -20,4 +20,12 @@ class ContrastPolarityEngineTest {
         assertEquals(0.24f, ContrastPolarityEngine.fromLuminance(0.36f).hairline, 0f)
         assertEquals(0.22f, ContrastPolarityEngine.fromLuminance(0.36001f).hairline, 0f)
     }
+
+    @Test fun positionsStayInOneBucketUntilTheyCrossTheScreenFractionBoundary() {
+        assertEquals(0.52f, inkPositionBucket(519.9f, 1000), 0f)
+        assertEquals(0.52f, inkPositionBucket(520.1f, 1000), 0f)
+        assertEquals(0.48f, inkPositionBucket(499f, 1000), 0f)
+        assertEquals(0f, inkPositionBucket(-10f, 1000), 0f)
+        assertEquals(1f, inkPositionBucket(1010f, 1000), 0f)
+    }
 }
