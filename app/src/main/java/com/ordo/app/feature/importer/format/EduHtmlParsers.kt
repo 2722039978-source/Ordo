@@ -92,7 +92,7 @@ internal object EduHtmlParsers {
                 if (lines.isEmpty() || lines.joinToString("") in setOf("无", "未排课", "--", "—")) return@forEachIndexed
                 rows.row("课表第${cell.row + 1}行第${cell.column + 1}格第${index + 1}门课") {
                     if (qiangzhi && XiAnQiangzhiCells.hasSchoolMarkup(body, compact)) {
-                        XiAnQiangzhiCells.parse(body, lines, days, periods, rows::add)
+                        XiAnQiangzhiCells.parse(body, lines, days, periods, compact, rows::add)
                     } else {
                         parseCell(body, lines, source, days, periods, rows)
                     }

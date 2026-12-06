@@ -59,6 +59,22 @@ class XiAnQiangzhiHtmlTest {
     }
 
     @Test
+    fun compactWeekAndPeriodLabelCanContainAnAdjacentClassCode() {
+        val result = parse(table(row("第四大节", """
+            <div class="kbcontent1">样例材料<br><font title="周次(节次)">示例Q190055班，示例Q1900662-4,7-9(全部)</font><br><font title="教室">TEST-404</font>-----------------样例光学<br><font title="周次(节次)">示例Q190066-19007711-14(全部)</font><br><font title="教室">TEST-405</font></div>
+        """.trimIndent(), wrap = false)))
+        assertEquals(2, result.courses.size)
+        val (course, dividedClass) = result.courses
+        assertEquals("样例材料", course.title)
+        assertEquals(listOf(2, 3, 4, 7, 8, 9), course.weeks)
+        assertEquals(listOf(7, 8), listOf(course.startNode, course.endNode))
+        assertEquals("TEST-404", course.location)
+        assertEquals("", course.instructor)
+        assertEquals("样例光学", dividedClass.title)
+        assertEquals(listOf(11, 12, 13, 14), dividedClass.weeks)
+    }
+
+    @Test
     fun blockedAndRemarkOnlyTablesNeverProduceMeetings() {
         val body = table("<tr><td>备注:</td><td colspan=7>样例专题 教师丁 3-12周;</td></tr>")
         val evaluation = parse("""<script>alert("评教未完成，不能查看课表！");</script>$body""")

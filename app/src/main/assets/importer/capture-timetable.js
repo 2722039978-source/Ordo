@@ -15,6 +15,7 @@
         const datePattern = /^20\d{2}年\d{1,2}月\d{1,2}日?$/;
         const selector = form?.querySelector("select#xnxq01id");
         const week = form?.querySelector("select#zc");
+        const zoom = form?.querySelector("input#sfFD");
         const asSubmitted = select => {
             if (!select) return true;
             const options = Array.from(select.options);
@@ -27,11 +28,12 @@
             term,
             selectedWeek: weekValue >= 1 && weekValue <= 53 ? weekValue : null,
             termPending: !asSubmitted(selector) || !asSubmitted(week),
-            compact: Boolean(form?.querySelector("input#sfFD") && !form.querySelector("input#sfFD").checked),
+            compact: zoom?.checked === false,
             empty: Boolean(table && (table.rows.length <= 1 || table.rows.length === 2 &&
                 /^备注\s*[:：]?$/.test(table.rows[1]?.cells[0]?.textContent.trim() || "")))
         };
-        const html = table ? cleanedTable(table) : "";
+        const schoolView = zoom ? (school.compact ? "kbcontent1" : "kbcontent") : null;
+        const html = table ? cleanedTable(table, schoolView) : "";
         window[resultKey] = { html, sources: [], ready: false, school };
         const finish = calendar => {
             if (!window[resultKey] || location.origin !== expectedOrigin) return;
@@ -131,11 +133,22 @@
             (heading && labels.some(text => /星期|节次|地点|教师|周次/.test(text)));
     }
 
-    function cleanedTable(table) {
+    function cleanedTable(table, schoolView = null) {
         if (table.querySelectorAll('*').length > 7500 || table.textContent.length > 135000) return '';
         const clone = table.cloneNode(true);
         // Some old systems use a form as the timetable's outer wrapper. Standalone controls are still dropped.
         clone.querySelectorAll(privateNodes).forEach(node => node.remove());
+        // Qiangzhi ships both variants in the same cell. The form reflects the selected view
+        // even when the server's initial inline visibility still points to the other variant.
+        if (schoolView && clone.querySelector('.' + schoolView)) {
+            clone.querySelectorAll('.kbcontent,.kbcontent1').forEach(node => {
+                if (!node.classList.contains(schoolView)) node.remove();
+                else {
+                    node.style.removeProperty('display');
+                    node.style.removeProperty('visibility');
+                }
+            });
+        }
         clone.querySelectorAll('[style]').forEach(node => {
             if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/i.test(node.getAttribute('style'))) node.remove();
         });
