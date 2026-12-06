@@ -9,17 +9,19 @@ internal object XiAnQiangzhiCells {
     private val section = Regex("""\[\s*([0-9、,~—–至到\s-]+)\s*节\s*]""")
     private val wholeWeeks = Regex("""\((?:全(?:部|周)|每周)\)""")
     private val parity = Regex("""\(([单双])(?:周)?\)$""")
+    private val compactClassCode = Regex("""[A-Za-z]\d{6}(?:-\d{6})?""")
     private val inlineWeeks = Regex(
         """^\s*((?:\(\d+\)\s*)?\d{1,2}(?:\s*(?:[-~—–至到]\d{1,2})?周?(?:\((?:全(?:部|周)|每周|[单双]周?)\))?)(?:[,、;]\s*\d{1,2}(?:[-~—–至到]\d{1,2})?周?(?:\((?:全(?:部|周)|每周|[单双]周?)\))?)*)(.*)$""",
     )
 
     private fun Element.named(vararg labels: String): String? =
-        select("[title]").firstOrNull { it.attr("title").trim() in labels }?.text()
+        select("[title]").firstOrNull { it.attr("title").normalizedWidth().trim() in labels }?.text()
             ?.cleanField()?.takeIf(String::isNotEmpty)
 
     fun hasSchoolMarkup(body: Element, compact: Boolean): Boolean =
         body.selectFirst("[title=选课人数]") != null || titleMetadata.containsMatchIn(leadingText(body)) ||
-            (compact && body.named("上课周次", "上课周", "周次")?.contains(wholeWeeks) == true)
+            (compact && (body.named("周次(节次)") != null ||
+                body.named("上课周次", "上课周", "周次")?.contains(wholeWeeks) == true))
 
     private fun leadingText(body: Element): String =
         body.childNodes().takeWhile { it is TextNode }.joinToString("") { (it as TextNode).wholeText }.trim()
@@ -29,6 +31,7 @@ internal object XiAnQiangzhiCells {
         lines: List<String>,
         days: List<Int>,
         gridPeriods: List<IntRange>,
+        compact: Boolean,
         add: (ImportedCourseItem) -> Unit,
     ) {
         val leading = leadingText(body).ifBlank { lines.first() }
@@ -47,7 +50,14 @@ internal object XiAnQiangzhiCells {
                 match.groupValues[1].contains(Regex("""周|\((?:全部|全周|每周|[单双]周?)\)"""))
             }
         } else null
-        val weeks = weeks(timeTag ?: plain.getOrNull(timingLineIndex) ?: inline?.groupValues?.get(1).orEmpty())
+        val timingText = timeTag ?: plain.getOrNull(timingLineIndex) ?: inline?.groupValues?.get(1).orEmpty()
+        val weeks = weeks(timingText).ifEmpty {
+            if (compact && timeTag != null) {
+                val normalized = timeTag.normalizedWidth()
+                val lastClass = compactClassCode.findAll(normalized).lastOrNull()
+                if (lastClass != null) weeks(normalized.substring(lastClass.range.last + 1)) else emptyList()
+            } else emptyList()
+        }
         require(weeks.isNotEmpty()) { "找不到 $title 的有效周次" }
         val periods = explicitSection?.groupValues?.get(1)?.let(::periods)
             ?: body.named("节次")?.let(::requiredNodeRuns) ?: gridPeriods
