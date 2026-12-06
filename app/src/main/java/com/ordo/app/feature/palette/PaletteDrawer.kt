@@ -1,6 +1,5 @@
 package com.ordo.app.feature.palette
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,12 +15,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -85,20 +86,33 @@ fun PaletteContent(state: OrdoUiState, dispatch: (OrdoIntent) -> Unit) {
 
 @Composable
 private fun Poster(palette: AtmosphericPalette, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    val ink = ContrastPolarityEngine.on(ContrastPolarityEngine.sample(palette, .80f))
+    val ink = remember(palette) { ContrastPolarityEngine.on(ContrastPolarityEngine.sample(palette, .80f)) }
     val shape = RoundedCornerShape(15.dp)
-    Box(modifier.height(103.dp).clip(shape).background(Brush.verticalGradient(palette.stops))
-        .drawBehind {
-            val gap = 8.dp.toPx()
-            val rows = (size.height / gap).toInt()
-            val columns = (size.width / gap).toInt()
-            for (row in 0..rows) for (column in 0..columns) {
-                val y = (row + .5f) * gap
-                val color = ContrastPolarityEngine.on(ContrastPolarityEngine.sample(palette, y / size.height)).color
-                drawCircle(color.copy(alpha = if ((row * 3 + column) % 5 == 0) .43f else .20f), 0.65.dp.toPx(),
-                    Offset((column + .5f) * gap, y))
+    val artwork = remember(palette) {
+        Modifier.drawWithCache {
+            val poster = obtainGraphicsLayer()
+            val gradient = Brush.verticalGradient(palette.stops)
+            poster.record {
+                drawRect(gradient)
+                val gap = 8.dp.toPx()
+                val radius = 0.65.dp.toPx()
+                val rows = (size.height / gap).toInt()
+                val columns = (size.width / gap).toInt()
+                for (row in 0..rows) {
+                    val y = (row + .5f) * gap
+                    val color = ContrastPolarityEngine.on(ContrastPolarityEngine.sample(palette, y / size.height)).color
+                    val brightDot = color.copy(alpha = .43f)
+                    val dimDot = color.copy(alpha = .20f)
+                    for (column in 0..columns) {
+                        val dot = if ((row * 3 + column) % 5 == 0) brightDot else dimDot
+                        drawCircle(dot, radius, Offset((column + .5f) * gap, y))
+                    }
+                }
             }
+            onDrawBehind { drawLayer(poster) }
         }
+    }
+    Box(modifier.height(103.dp).clip(shape).then(artwork)
         .border(if (active) 2.dp else 1.dp, if (active) LocalContentColor.current else ink.color.copy(alpha = ink.hairline), shape)
         .clickable(role = Role.Button, onClick = onClick)
         .semantics { selected = active; contentDescription = "${palette.chineseName}，${palette.name}" },

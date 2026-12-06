@@ -55,6 +55,8 @@ data class PolarityInk(val color: Color, val hairline: Float)
 object ContrastPolarityEngine {
     val darkInk = Color(0xFF0A0F1A)
     val lightInk = Color(0xFFF6F7FB)
+    private val dark = PolarityInk(darkInk, 0.22f)
+    private val light = PolarityInk(lightInk, 0.24f)
 
     fun sample(palette: AtmosphericPalette, yFraction: Float): Color {
         val offset = yFraction.coerceIn(0f, 1f) * 4
@@ -65,7 +67,7 @@ object ContrastPolarityEngine {
     fun on(background: Color): PolarityInk = fromLuminance(background.luminance())
 
     fun fromLuminance(luminance: Float): PolarityInk =
-        if (luminance > 0.36f) PolarityInk(darkInk, 0.22f) else PolarityInk(lightInk, 0.24f)
+        if (luminance > 0.36f) dark else light
 }
 
 internal fun spectrumLerp(from: Color, to: Color, amount: Float): Color {

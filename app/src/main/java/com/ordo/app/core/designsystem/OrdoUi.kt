@@ -22,12 +22,13 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,21 +57,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ordo.app.core.motion.OrdoSprings
 import com.ordo.app.core.shader.AtmosphericOptics
+import kotlin.math.roundToInt
 
 @Stable
-class FieldInk {
-    var palette by mutableStateOf(AtmosphericPalettes.KyotoDusk)
+class FieldInk(
+    private val paletteProvider: () -> AtmosphericPalette = { AtmosphericPalettes.KyotoDusk },
+    private val timePhaseProvider: () -> Float = { AtmosphericOptics.NeutralTimePhase },
+    private val matrixScrimProvider: () -> Float = { 0f }
+) {
+    val palette: AtmosphericPalette get() = paletteProvider()
     var rootSize by mutableStateOf(IntSize.Zero)
-    var phase by mutableFloatStateOf(AtmosphericOptics.NeutralTimePhase)
-    var scrim by mutableFloatStateOf(0f)
     var tilt by mutableStateOf(Offset.Zero)
 
     fun colorAt(x: Float, y: Float): Color {
-        val spectrum = AtmosphericOptics.spectrumPosition(x, y, phase, tilt.x, tilt.y)
-        val sky = ContrastPolarityEngine.sample(palette, spectrum)
-        val zenith = palette.stops.first()
+        val (tiltX, tiltY) = tilt
+        val spectrum = AtmosphericOptics.spectrumPosition(x, y, timePhaseProvider(), tiltX, tiltY)
+        val currentPalette = palette
+        val sky = ContrastPolarityEngine.sample(currentPalette, spectrum)
+        val zenith = currentPalette.stops.first()
+        val size = rootSize
         val amount = AtmosphericOptics.scrimWeight(
-            x, y, rootSize.width / rootSize.height.coerceAtLeast(1).toFloat(), scrim
+            x, y, size.width / size.height.coerceAtLeast(1).toFloat(), matrixScrimProvider()
         )
         val tint = AtmosphericOptics.ScrimInkScale
         return spectrumLerp(sky, Color(zenith.red * tint, zenith.green * tint, zenith.blue * tint), amount)
@@ -86,18 +93,29 @@ data class LocalInk(val ink: PolarityInk, val position: Modifier)
 @Composable
 fun localInk(surface: Color = Color.Transparent, defaultY: Float = 0.5f): LocalInk {
     val field = LocalFieldInk.current
-    var center by remember { mutableStateOf(Offset.Unspecified) }
-    val size = field.rootSize
-    val x = if (center == Offset.Unspecified || size.width == 0) 0.5f else center.x / size.width
-    val y = if (center == Offset.Unspecified || size.height == 0) defaultY else center.y / size.height
-    return LocalInk(
-        ContrastPolarityEngine.on(surface.compositeOver(field.colorAt(x, y))),
-        Modifier.onGloballyPositioned { coordinates ->
-            val point = coordinates.centerInRoot()
-            if (center != point) center = point
+    var center by remember(field) { mutableStateOf(Offset.Unspecified) }
+    val ink by remember(field, surface, defaultY) {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val point = center
+            val x = if (point == Offset.Unspecified) 0.5f else point.x
+            val y = if (point == Offset.Unspecified) defaultY else point.y
+            ContrastPolarityEngine.on(surface.compositeOver(field.colorAt(x, y)))
         }
-    )
+    }
+    val position = remember(field) {
+        Modifier.onGloballyPositioned { coordinates ->
+            val size = field.rootSize
+            if (size.width > 0 && size.height > 0) {
+                val point = coordinates.centerInRoot()
+                center = Offset(inkPositionBucket(point.x, size.width), inkPositionBucket(point.y, size.height))
+            }
+        }
+    }
+    return LocalInk(ink, position)
 }
+
+internal fun inkPositionBucket(pixels: Float, extent: Int): Float =
+    ((pixels / extent).coerceIn(0f, 1f) * 25).roundToInt() / 25f
 
 @Composable
 fun OrdoTheme(palette: AtmosphericPalette, content: @Composable () -> Unit) {

@@ -180,10 +180,10 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
             )
         }
         if (entry != null && schedule != null) item(key = "next-class") {
-            transition.course(entry.course.id, Modifier.fillMaxWidth()) {
+            transition.course(entry.course.id, entry.date, Modifier.fillMaxWidth()) { bounds ->
                 val week = weekNumber(schedule.term.date(), entry.date)
                 GlassPanel(
-                    palette, Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(
+                    palette, bounds.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(
                         role = Role.Button, onClickLabel = "打开课程详情",
                         onClick = { dispatch(OrdoIntent.Open(OrdoOverlay.Detail(entry.course.id, week, entry.date))) }
                     ), padding = PaddingValues(13.dp)

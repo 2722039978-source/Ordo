@@ -1,7 +1,6 @@
 package com.ordo.app.feature.stream
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -28,21 +27,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -63,7 +64,6 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.ordo.app.core.database.CourseOccurrence
 import com.ordo.app.core.database.alertsFor
-import com.ordo.app.core.database.primaryCourse
 import com.ordo.app.core.database.status
 import com.ordo.app.core.designsystem.AtmosphericPalette
 import com.ordo.app.core.designsystem.ContrastPolarityEngine
@@ -98,9 +98,7 @@ fun StreamScreen(
     val data = state.schedule
     val palette = state.settings.palette
     val minute = state.displayedMinute
-    val selected = remember(data, state.today, minute, state.controls.previewMinute) {
-        data?.primaryCourse(state.today, minute, state.controls.previewMinute != null)
-    }
+    val selected = transition.activeHero
     val sections = remember(data?.term) { data?.term?.sections().orEmpty() }
     val edges = remember(sections) { sections.flatMap { listOf(it.startMinutes, it.endMinutes) }.distinct().sorted() }
     val weather = state.weather
@@ -170,8 +168,8 @@ fun StreamScreen(
                         val week = weekNumber(data.term.date(), selected.date)
                         val alert = state.forecast.firstOrNull { it.date == selected.date.toString() }
                             ?.let { data.alertsFor(selected.course, it).firstOrNull()?.message }
-                        transition.course(selected.course.id, Modifier.fillMaxWidth()) {
-                            StreamCourseCard(selected, state, week, alert) {
+                        transition.course(selected.course.id, selected.date, Modifier.fillMaxWidth()) { bounds ->
+                            StreamCourseCard(selected, state, week, alert, bounds) {
                                 dispatch(OrdoIntent.Open(OrdoOverlay.Detail(selected.course.id, week, selected.date)))
                             }
                         }
@@ -211,12 +209,12 @@ fun StreamScreen(
 @Composable
 private fun StreamCourseCard(
     occurrence: CourseOccurrence, state: OrdoUiState, week: Int,
-    alert: String?, open: () -> Unit
+    alert: String?, modifier: Modifier, open: () -> Unit
 ) {
     val palette = state.settings.palette
     val course = occurrence.course
     GlassPanel(
-        palette, Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClickLabel = "打开课程详情", onClick = open),
+        palette, modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).clickable(onClickLabel = "打开课程详情", onClick = open),
         alpha = .84f, corner = 24, padding = PaddingValues(15.dp)
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -251,7 +249,8 @@ private fun SpectrumRail(
     var origin by remember { mutableStateOf(Offset.Zero) }
     var dragging by remember { mutableStateOf(false) }
     val fraction = (minute - SpectrumStart).toFloat().div(SpectrumEnd - SpectrumStart).coerceIn(0f, 1f)
-    val animated by animateFloatAsState(fraction, OrdoSprings.TimeScrubber.spec(), label = "时间指针")
+    val draggedFraction by rememberUpdatedState(fraction)
+    val animated = animateFloatAsState(fraction, OrdoSprings.TimeScrubber.spec(), label = "时间指针")
     Box(
         modifier.onGloballyPositioned { origin = it.positionInRoot() }.semantics {
             contentDescription = "光谱时间尺"
@@ -291,26 +290,58 @@ private fun SpectrumRail(
             }
         }
     ) {
-        Canvas(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().drawWithCache {
             val top = 14.dp.toPx()
             val length = size.height - top * 2
             val width = 5.dp.toPx()
+            val shortTick = 15.dp.toPx()
+            val longTick = 19.dp.toPx()
+            val tickStart = 11.dp.toPx()
+            val tickWidth = 1.dp.toPx()
+            val tickYs = FloatArray(17) { top + it * length / 16 }
+            val gradient = Brush.verticalGradient(palette.stops, top, length + top)
+            val gradientStart = Offset(3.dp.toPx(), top)
+            val gradientSize = Size(width, length)
+            val lightInk = ContrastPolarityEngine.fromLuminance(0f)
+            val darkInk = ContrastPolarityEngine.fromLuminance(1f)
+            val rail = obtainGraphicsLayer()
+            var recordedMask = -1
+
             fun inkAt(y: Float) = ContrastPolarityEngine.on(field.colorAt(
-                (origin.x + 14.dp.toPx()) / field.rootSize.width.coerceAtLeast(1),
+                (origin.x + top) / field.rootSize.width.coerceAtLeast(1),
                 (origin.y + y) / field.rootSize.height.coerceAtLeast(1)
             ))
-            drawRect(Brush.verticalGradient(palette.stops, top, length + top), Offset(3.dp.toPx(), top), Size(width, length))
-            for (tick in 0..16) {
-                val y = top + tick * length / 16
-                val ink = inkAt(y)
-                drawLine(ink.color.copy(alpha = ink.hairline + if (tick % 4 == 0) .25f else 0f),
-                    Offset(11.dp.toPx(), y), Offset((if (tick % 4 == 0) 19.dp else 15.dp).toPx(), y), 1.dp.toPx())
+            val tickMask = derivedStateOf(structuralEqualityPolicy()) {
+                var mask = 0
+                for (tick in tickYs.indices) {
+                    if (inkAt(tickYs[tick]) == darkInk) mask = mask or (1 shl tick)
+                }
+                mask
             }
-            val y = top + length * if (dragging) fraction else animated.coerceIn(0f, 1f)
-            val ink = inkAt(y)
-            drawLine(ink.color, Offset(2.dp.toPx(), y), Offset(20.dp.toPx(), y), 2.dp.toPx(), StrokeCap.Round)
-            drawCircle(ink.color, 2.dp.toPx(), Offset(20.dp.toPx(), y))
-        }
+            onDrawBehind {
+                val mask = tickMask.value
+                if (recordedMask != mask) {
+                    rail.record {
+                        drawRect(gradient, gradientStart, gradientSize)
+                        for (tick in tickYs.indices) {
+                            val y = tickYs[tick]
+                            val major = tick % 4 == 0
+                            val ink = if (mask and (1 shl tick) != 0) darkInk else lightInk
+                            drawLine(
+                                ink.color.copy(alpha = ink.hairline + if (major) .25f else 0f),
+                                Offset(tickStart, y), Offset(if (major) longTick else shortTick, y), tickWidth
+                            )
+                        }
+                    }
+                    recordedMask = mask
+                }
+                drawLayer(rail)
+                val y = top + length * if (dragging) draggedFraction else animated.value.coerceIn(0f, 1f)
+                val ink = inkAt(y)
+                drawLine(ink.color, Offset(2.dp.toPx(), y), Offset(20.dp.toPx(), y), 2.dp.toPx(), StrokeCap.Round)
+                drawCircle(ink.color, 2.dp.toPx(), Offset(20.dp.toPx(), y))
+            }
+        })
         val labels = listOf("06:00", "10:15", "14:30", "18:45", "23:00")
         Column(Modifier.fillMaxHeight().padding(start = 22.dp, top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.SpaceBetween) {
             labels.forEach {

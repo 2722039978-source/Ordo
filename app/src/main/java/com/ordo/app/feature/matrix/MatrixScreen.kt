@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -199,9 +200,14 @@ private fun WeekGrid(
                     val active = date == state.today && state.minute in course.startMinutes until course.endMinutes
                     val card = Modifier.offset(x = Gutter + columnWidth * dayIndex + 2.dp + laneWidth * placement.lane, y = top + 1.dp)
                         .width((laneWidth - 1.dp).coerceAtLeast(1.dp)).height((end - top - 3.dp).coerceAtLeast(17.dp))
-                    transition.course(course.id, card) {
-                        CourseBlock(course, palette, active, course.id in unfinished, alert.any { it.kind.isRain }, dates.size) {
-                            dispatch(OrdoIntent.Open(OrdoOverlay.Detail(course.id, state.week, date)))
+                    key(course.id, date) {
+                        transition.course(course.id, date, card) { bounds ->
+                            CourseBlock(
+                                course, palette, active, course.id in unfinished,
+                                alert.any { it.kind.isRain }, dates.size, bounds
+                            ) {
+                                dispatch(OrdoIntent.Open(OrdoOverlay.Detail(course.id, state.week, date)))
+                            }
                         }
                     }
                 }
@@ -226,13 +232,13 @@ private fun WeekGrid(
 @Composable
 private fun CourseBlock(
     course: CourseEntity, palette: AtmosphericPalette, active: Boolean, hasDdl: Boolean,
-    rain: Boolean, dayCount: Int, open: () -> Unit
+    rain: Boolean, dayCount: Int, modifier: Modifier, open: () -> Unit
 ) {
     val fill = palette.courseFill(course.paletteStopIndex, active)
     val (ink, position) = localInk(fill, .52f)
     val shape = RoundedCornerShape(8.dp)
     Box(
-        Modifier.fillMaxSize().then(position).clip(shape).background(fill).drawBehind {
+        modifier.fillMaxSize().then(position).clip(shape).background(fill).drawBehind {
             drawLine(Color.White.copy(alpha = .18f), Offset(0f, .5.dp.toPx()), Offset(size.width, .5.dp.toPx()), 1.dp.toPx())
             if (rain) {
                 val step = 7.dp.toPx()

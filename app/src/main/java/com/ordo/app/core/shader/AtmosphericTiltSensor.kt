@@ -6,7 +6,12 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import com.ordo.app.core.motion.OrdoSprings
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sqrt
 
@@ -19,15 +24,13 @@ internal class AtmosphericTiltSensor(context: Context) : SensorEventListener {
     private val matrix = FloatArray(9)
     private var rotation = Surface.ROTATION_0
     private var listening = false
-    var x = 0f
-        private set
-    var y = 0f
+    var target by mutableStateOf(Offset.Zero)
         private set
 
     fun start(screenRotation: Int) {
         rotation = screenRotation
         if (listening || sensor == null) return
-        listening = sensors?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_UI) == true
+        listening = sensors?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_GAME) == true
     }
 
     fun stop() {
@@ -49,24 +52,14 @@ internal class AtmosphericTiltSensor(context: Context) : SensorEventListener {
             rawX = event.values[0] / SensorManager.GRAVITY_EARTH
             rawY = -event.values[1] / SensorManager.GRAVITY_EARTH
         }
-        when (rotation) {
-            Surface.ROTATION_90 -> {
-                x = normalized(rawY)
-                y = normalized(-rawX)
-            }
-            Surface.ROTATION_180 -> {
-                x = normalized(-rawX)
-                y = normalized(-rawY)
-            }
-            Surface.ROTATION_270 -> {
-                x = normalized(-rawY)
-                y = normalized(rawX)
-            }
-            else -> {
-                x = normalized(rawX)
-                y = normalized(rawY)
-            }
+        val next = when (rotation) {
+            Surface.ROTATION_90 -> Offset(normalized(rawY), normalized(-rawX))
+            Surface.ROTATION_180 -> Offset(normalized(-rawX), normalized(-rawY))
+            Surface.ROTATION_270 -> Offset(normalized(-rawY), normalized(rawX))
+            else -> Offset(normalized(rawX), normalized(rawY))
         }
+        // Filter sensor jitter at the input, so every rendered spring step remains visible.
+        if ((next - target).getDistanceSquared() >= 0.012f * 0.012f) target = next
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
@@ -88,8 +81,11 @@ internal class TiltSpring {
         return position.coerceIn(-1f, 1f)
     }
 
-    fun reset() {
-        position = 0f
+    fun isSettled(target: Float): Boolean =
+        abs(position - target) < 0.001f && abs(velocity) < 0.01f
+
+    fun snapTo(target: Float) {
+        position = target
         velocity = 0f
     }
 

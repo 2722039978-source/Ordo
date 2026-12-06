@@ -8,6 +8,9 @@ import org.jsoup.nodes.TextNode
 internal object EduHtmlParsers {
     private val courseBreak = Regex("(?is)<br\\b[^>]*>(?:\\s|&nbsp;|&#160;)*<br\\b[^>]*>|<hr\\b[^>]*>|[-－]{5,}")
     private val spaces = Regex("[\\s\\u00a0]+")
+    private val hiddenStyle = Regex("(?:^|;)\\s*(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden)\\b", RegexOption.IGNORE_CASE)
+    private val remarksLabel = Regex("^备注\\s*[:：]?$")
+    private const val qiangzhiContent = ".kbcontent, .kbcontent1"
     private val annotatedPeriods = Regex("\\[([0-9第、,\\-~—–至到\\s]+节)\\]|第([0-9、,\\-~—–至到\\s]+)节")
     private val weekdayPrefix = Regex("^(?:星期|周|礼拜)([一二三四五六日天1-7])")
     private val bracedWeeks = Regex("\\{([^{}]+)\\}")
@@ -44,7 +47,7 @@ internal object EduHtmlParsers {
         val table = when (source) {
             ImportSourceFormat.ZHENGFANG_LEGACY -> tables.firstOrNull { it.id().equals("Table1", true) }
             ImportSourceFormat.QIANGZHI -> tables.firstOrNull { it.id().equals("kbtable", true) }
-                ?: doc.selectFirst(".kbcontent")?.closest("table")
+                ?: doc.selectFirst(qiangzhiContent)?.closest("table")
             ImportSourceFormat.KINGOSOFT -> tables.firstOrNull { it.id().equals("kcb", true) }
                 ?: tables.filter { it.hasClass("datagrid") }.maxByOrNull(::headerDayCount)
             ImportSourceFormat.URP -> tables.maxByOrNull(::headerDayCount)?.takeIf { headerDayCount(it) >= 1 }
@@ -53,21 +56,52 @@ internal object EduHtmlParsers {
         val defaultRowSpan = if (source == ImportSourceFormat.QIANGZHI ||
             source == ImportSourceFormat.URP && (table.id().equals("cwTable", true) || table.hasClass("displayTag"))
         ) 2 else 1
+        val qiangzhi = source == ImportSourceFormat.QIANGZHI
+        val qiangzhiRows = if (qiangzhi) tableRows(table) else emptyList()
+        val remarks = qiangzhiRows.filter { row ->
+            remarksLabel.matches(row.children().firstOrNull()?.text().orEmpty())
+        }.toSet()
+        if (qiangzhi && qiangzhiRows.size <= 2) {
+            val blocked = QiangzhiBlock.fromScripts(doc.select("script:not([src])").map(Element::data))
+            if (blocked != null) {
+                rows.warnings += blocked.message
+                return
+            }
+            if (remarks.isNotEmpty()) rows.warnings += QiangzhiBlock.Empty.message
+        }
         val grid = ScheduleGrid(table, defaultRowSpan)
         for (cell in grid.cells) {
+            if (cell.element.parent() in remarks) continue
             val periods = grid.periodsFor(cell)
             val days = grid.daysFor(cell)
             if (periods.isEmpty() || days.isEmpty() || cell.element.normalName() == "th") continue
-            val divs = if (source == ImportSourceFormat.QIANGZHI) cell.element.select(".kbcontent").toList() else emptyList()
-            val roots = divs.ifEmpty { listOf(cell.element) }
-            roots.flatMap { courseBreak.split(it.html()) }.forEachIndexed { index, html ->
+            val divs: List<Element> = if (qiangzhi) cell.element.select(qiangzhiContent) else emptyList()
+            val visible = divs.filterNot {
+                it.hasAttr("hidden") || it.attr("aria-hidden") == "true" || hiddenStyle.containsMatchIn(it.attr("style"))
+            }
+            val expanded = visible.filter { it.hasClass("kbcontent") }
+            val roots = expanded.ifEmpty { visible }.ifEmpty {
+                if (divs.isEmpty()) listOf(cell.element) else emptyList()
+            }
+            val courses = roots.flatMap { root ->
+                courseBreak.split(root.html()).map { fragment -> fragment to root.hasClass("kbcontent1") }
+            }
+            courses.forEachIndexed { index, (html, compact) ->
                 val body = Jsoup.parseBodyFragment(html).body()
                 val lines = linesOf(body)
                 if (lines.isEmpty() || lines.joinToString("") in setOf("无", "未排课", "--", "—")) return@forEachIndexed
                 rows.row("课表第${cell.row + 1}行第${cell.column + 1}格第${index + 1}门课") {
-                    parseCell(body, lines, source, days, periods, rows)
+                    if (qiangzhi && XiAnQiangzhiCells.hasSchoolMarkup(body, compact)) {
+                        XiAnQiangzhiCells.parse(body, lines, days, periods, rows::add)
+                    } else {
+                        parseCell(body, lines, source, days, periods, rows)
+                    }
                 }
             }
+        }
+        for (row in remarks) {
+            val note = row.children().drop(1).joinToString(" ") { it.text() }.trim()
+            if (note.isNotEmpty()) rows.warnings += "未排入网格的课表备注：$note"
         }
     }
 

@@ -7,6 +7,7 @@ import android.net.http.SslError
 import android.view.View
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -26,6 +27,7 @@ import androidx.webkit.WebViewFeature
 import com.ordo.app.core.domain.SectionTimeSlot
 import com.ordo.app.feature.importer.format.ImportEngine
 import com.ordo.app.feature.importer.format.ImportedSchedulePayload
+import com.ordo.app.feature.importer.format.QiangzhiBlock
 import java.time.LocalDate
 import java.util.UUID
 import kotlin.coroutines.resume
@@ -51,13 +53,30 @@ internal fun HttpUrl.origin(): String = newBuilder().encodedPath("/").query(null
 internal data class CampusJson(val hint: String, val data: String)
 
 @Serializable
-internal data class CampusSnapshot(val html: String, val sources: List<CampusJson>, val ready: Boolean)
+internal data class CampusSnapshot(
+    val html: String,
+    val sources: List<CampusJson>,
+    val ready: Boolean,
+    val school: XiAnSnapshot? = null,
+)
+
+@Serializable
+internal data class XiAnSnapshot(
+    val term: String? = null,
+    val calendarTerm: String? = null,
+    val mondayTitle: String? = null,
+    val selectedWeek: Int? = null,
+    val termPending: Boolean = false,
+    val compact: Boolean = false,
+    val empty: Boolean = false,
+)
 
 internal class CampusPortal(private val context: Context) {
     private var view: WebView? = null
     private var cookies: CookieManager? = null
     private var webStorage: WebStorage? = null
     private var allowedOrigin: String? by mutableStateOf(null)
+    @Volatile private var approvedHttpOrigin: String? = null
     private var navigation = 0L
 
     var currentUrl: HttpUrl? by mutableStateOf(null)
@@ -69,7 +88,18 @@ internal class CampusPortal(private val context: Context) {
     var canGoBack: Boolean by mutableStateOf(false)
         private set
 
-    val canCapture: Boolean get() = loaded && currentUrl?.origin() == allowedOrigin && error == null
+    private var schoolBlock: QiangzhiBlock? by mutableStateOf(null)
+    val blockedMessage: String? get() = schoolBlock?.message
+    val needsOriginConfirmation: Boolean get() = loaded && currentUrl?.origin() != allowedOrigin && error == null
+    val canCapture: Boolean get() {
+        val url = currentUrl ?: return false
+        return loaded && url.origin() == allowedOrigin && error == null && schoolBlock == null &&
+            (!XiAnCampus.isSchool(url) || XiAnCampus.isTimetable(url))
+    }
+
+    private fun navigableUrl(raw: String): HttpUrl? = parseCampusUrl(raw)?.takeIf {
+        it.isHttps || it.origin() == approvedHttpOrigin
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     fun attach(webView: WebView) {
@@ -114,29 +144,43 @@ internal class CampusPortal(private val context: Context) {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean = true
             override fun onPermissionRequest(request: PermissionRequest) { request.deny() }
+
+            override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                val page = navigableUrl(url)
+                val blocked = QiangzhiBlock.fromAlert(message)
+                if (blocked != null && page != null && XiAnCampus.isTimetable(page) && page.origin() == allowedOrigin &&
+                    currentUrl?.let { XiAnCampus.isTimetable(it) && it.origin() == page.origin() } == true
+                ) {
+                    schoolBlock = blocked
+                    result.confirm()
+                    return true
+                }
+                return super.onJsAlert(view, url, message, result)
+            }
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                if (parseHttpsUrl(request.url.toString()) != null) return false
-                if (request.isForMainFrame) error = "已拦截非 HTTPS 跳转"
+                if (navigableUrl(request.url.toString()) != null) return false
+                if (request.isForMainFrame) error = "已拦截未经确认的网页跳转"
                 return true
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                return when (request.url.scheme?.lowercase()) {
-                    "https", "blob", "data", "about" -> null
-                    else -> WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), byteArrayOf().inputStream())
-                }
+                if (request.url.scheme?.lowercase() in setOf("blob", "data", "about") ||
+                    navigableUrl(request.url.toString()) != null
+                ) return null
+                return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), byteArrayOf().inputStream())
             }
 
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 navigation++
                 loaded = false
-                val safe = parseHttpsUrl(url)
+                schoolBlock = null
+                val safe = navigableUrl(url)
                 if (safe == null) {
                     view.stopLoading()
                     currentUrl = null
-                    error = "此页面不是 HTTPS 教务页面"
+                    error = "此页面的教务地址未经确认"
                 } else {
                     currentUrl = safe
                     error = null
@@ -144,8 +188,8 @@ internal class CampusPortal(private val context: Context) {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-                val finished = parseHttpsUrl(url)
-                if (finished == parseHttpsUrl(view.url.orEmpty())) {
+                val finished = navigableUrl(url)
+                if (finished == navigableUrl(view.url.orEmpty())) {
                     currentUrl = finished
                     loaded = finished != null && error == null
                     canGoBack = view.canGoBack()
@@ -153,7 +197,7 @@ internal class CampusPortal(private val context: Context) {
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
-                currentUrl = parseHttpsUrl(url)
+                currentUrl = navigableUrl(url)
                 canGoBack = view.canGoBack()
             }
 
@@ -179,13 +223,25 @@ internal class CampusPortal(private val context: Context) {
         }
     }
 
-    fun open(url: HttpUrl) {
-        if (!url.isHttps) return
+    fun open(url: HttpUrl, confirmHttp: Boolean = false) {
+        if (!url.isHttps) {
+            if (!XiAnCampus.isSchool(url) || !confirmHttp && url.origin() != approvedHttpOrigin) return
+            approvedHttpOrigin = url.origin()
+        } else {
+            approvedHttpOrigin = null
+        }
+        navigation++
         allowedOrigin = url.origin()
         loaded = false
+        schoolBlock = null
         error = null
         currentUrl = url
         view?.loadUrl(url.toString())
+    }
+
+    fun openSchoolTimetable() {
+        val current = currentUrl?.takeIf { loaded && XiAnCampus.isSignedIn(it) } ?: return
+        open(XiAnCampus.timetableAt(current))
     }
 
     fun allowCurrentOrigin() {
@@ -203,6 +259,8 @@ internal class CampusPortal(private val context: Context) {
         loaded = false
         currentUrl = null
         allowedOrigin = null
+        approvedHttpOrigin = null
+        schoolBlock = null
         canGoBack = false
         error = null
         webView.stopLoading()
@@ -218,9 +276,11 @@ internal class CampusPortal(private val context: Context) {
 
     suspend fun capture(): CampusSnapshot {
         val webView = view ?: throw ImportInputException("请先在教务页面内登录并打开个人课表")
-        val page = parseHttpsUrl(webView.url.orEmpty())
-        val origin = page?.origin()?.takeIf { it == allowedOrigin && canCapture }
-            ?: throw ImportInputException("请确认当前 HTTPS 课表站点")
+        schoolBlock?.let { throw ImportInputException(it.message) }
+        val page = navigableUrl(webView.url.orEmpty())
+            ?: throw ImportInputException("请确认当前教务课表站点")
+        val origin = page.origin().takeIf { it == allowedOrigin && canCapture }
+            ?: throw ImportInputException("请确认当前教务课表站点")
         val epoch = navigation
         val token = UUID.randomUUID().toString().replace("-", "")
         val key = "__ordo_$token"
@@ -229,8 +289,8 @@ internal class CampusPortal(private val context: Context) {
         val script = withContext(Dispatchers.IO) {
             context.assets.open("importer/capture-timetable.js").bufferedReader().use { it.readText() }
         }
-        fun stillOnPage(): Boolean = view === webView && epoch == navigation && canCapture &&
-            parseHttpsUrl(webView.url.orEmpty()) == page
+        fun stillOnPage(): Boolean = view === webView && epoch == navigation && loaded &&
+            navigableUrl(webView.url.orEmpty()) == page
 
         var snapshot: CampusSnapshot? = null
         try {
@@ -240,6 +300,8 @@ internal class CampusPortal(private val context: Context) {
                     (() => {
                         const expectedOrigin = $quotedOrigin;
                         const resultKey = $quotedKey;
+                        const schoolTimetable = ${XiAnCampus.isTimetable(page)};
+                        const schoolCalendarPath = ${JsonPrimitive(XiAnCampus.CalendarPath)};
                         $script
                     })()
                 """.trimIndent())
@@ -272,7 +334,8 @@ internal class CampusPortal(private val context: Context) {
                 "if (location.origin === $quotedOrigin) delete window[$quotedKey]", null,
             )
         }
-        return snapshot?.takeIf { it.html.isNotBlank() || it.sources.isNotEmpty() }
+        schoolBlock?.let { throw ImportInputException(it.message) }
+        return snapshot?.takeIf { it.school != null || it.html.isNotBlank() || it.sources.isNotEmpty() }
             ?: throw ImportInputException("当前页面未找到课表，请在教务站点查询并显示个人课表后重试")
     }
 }
@@ -283,6 +346,35 @@ private suspend fun WebView.evaluate(script: String): String = suspendCancellabl
 
 internal suspend fun CampusSnapshot.parse(term: LocalDate, sections: List<SectionTimeSlot>): ImportedSchedulePayload =
     withContext(Dispatchers.Default) {
+        val localSchool = school
+        if (localSchool != null) {
+            if (localSchool.termPending) throw ImportInputException("学期或周次已修改，请先在教务页面查询后再导入。")
+            if (localSchool.empty) throw ImportInputException(QiangzhiBlock.Empty.message)
+            if (html.isBlank()) throw ImportInputException("当前页面没有学生课表，请重新登录后打开学生课表。")
+            val payload = try {
+                ImportEngine.parse(html, term, sections, "qiangzhi_html")
+            } catch (error: IllegalArgumentException) {
+                throw ImportInputException(error.message ?: "暂未识别到西安工商学院课表。")
+            }
+            if (payload.courses.isEmpty()) {
+                throw ImportInputException(payload.warnings.firstOrNull() ?: "暂未识别到课程，请核对学期、周次与放大选项。")
+            }
+            val code = XiAnCampus.validTerm(localSchool.term)
+            val monday = XiAnCampus.calendarMonday(code, localSchool.calendarTerm, localSchool.mondayTitle)
+            return@withContext payload.copy(
+                tableName = "西安工商学院",
+                termStartDate = monday?.toString(),
+                campusTermCode = code,
+                xiAnCampus = true,
+                warnings = buildList {
+                    if (monday == null) add("未能从所选学期的教学周历自动确认第 1 周周一。")
+                    add("教务课表只提供节次。请在核对页核准作息时间。")
+                    if (localSchool.compact) add("简明视图可能缺少教师和精确节次。勾选教务页面的放大选项可提取完整课表。")
+                    localSchool.selectedWeek?.let { add("网页当前只显示第 ${it} 周覆盖的课程。导入全学期时，请先将网页周次切换为全部。") }
+                    addAll(payload.warnings)
+                },
+            )
+        }
         val candidates = (sources + CampusJson("", html)).mapNotNull { source ->
             if (source.data.isBlank()) return@mapNotNull null
             try {
