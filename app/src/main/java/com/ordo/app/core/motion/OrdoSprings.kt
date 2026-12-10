@@ -11,17 +11,9 @@ object OrdoSprings {
     val MorphContainer = OrdoSpring(0.84f, 380f)
     val TactilePill = OrdoSpring(0.72f, 620f)
     val TimeScrubber = OrdoSpring(0.90f, 520f)
-    val SheetDetent = OrdoSpring(0.86f, 320f)
+    val SheetDetent = OrdoSpring(0.90f, 440f)
     val MatrixRipple = OrdoSpring(0.95f, 180f)
     val ParallaxTilt = OrdoSpring(1.00f, 120f)
-}
-
-object OrdoSharedKeys {
-    const val WeekTelemetry = "ordo_week_telemetry"
-    const val ModeCapsule = "ordo_mode_capsule"
-    const val SpectrumRail = "ordo_spectrum_rail"
-    const val WeatherPill = "ordo_weather_pill"
-    fun course(id: Long) = "ordo_active_course_$id"
 }
 
 object PinchToMorph {

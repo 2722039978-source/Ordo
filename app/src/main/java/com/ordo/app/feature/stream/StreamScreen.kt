@@ -81,24 +81,23 @@ import com.ordo.app.core.domain.dateFormat
 import com.ordo.app.core.domain.minutesLabel
 import com.ordo.app.core.domain.weekNumber
 import com.ordo.app.core.domain.weekdays
-import com.ordo.app.core.motion.OrdoSharedKeys
 import com.ordo.app.core.motion.OrdoSprings
 import com.ordo.app.feature.shell.OrdoIntent
 import com.ordo.app.feature.shell.OrdoMode
 import com.ordo.app.feature.shell.OrdoOverlay
 import com.ordo.app.feature.shell.OrdoUiState
-import com.ordo.app.feature.shell.SceneTransition
+import com.ordo.app.feature.shell.rememberActiveHero
 import kotlin.math.roundToInt
 
 @Composable
 fun StreamScreen(
-    state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIntent) -> Unit,
+    state: OrdoUiState, dispatch: (OrdoIntent) -> Unit,
     pulse: (Offset) -> Unit, onScrubbing: (Boolean) -> Unit
 ) {
     val data = state.schedule
     val palette = state.settings.palette
     val minute = state.displayedMinute
-    val selected = transition.activeHero
+    val selected = rememberActiveHero(state)
     val sections = remember(data?.term) { data?.term?.sections().orEmpty() }
     val edges = remember(sections) { sections.flatMap { listOf(it.startMinutes, it.endMinutes) }.distinct().sorted() }
     val weather = state.weather
@@ -134,7 +133,7 @@ fun StreamScreen(
                     minutesLabel(state.minute), if (compact) 62.sp else 76.sp,
                     color = clockInk.color, weight = FontWeight.SemiBold, tracking = (-.055).em
                 )
-                Column(transition.anchor(OrdoSharedKeys.WeekTelemetry).padding(bottom = 9.dp), horizontalAlignment = Alignment.End) {
+                Column(Modifier.padding(bottom = 9.dp), horizontalAlignment = Alignment.End) {
                     Telemetry("${state.actualWeek.coerceAtLeast(0)} / ${state.totalWeeks}", 15.sp, color = clockInk.color)
                     Text("教学周", color = clockInk.color.copy(alpha = .78f), fontSize = 11.sp)
                 }
@@ -148,7 +147,7 @@ fun StreamScreen(
             SwissPill(
                 if (weather != null) "${weather.district} · ${weather.feelsLikeC}°C ${feelsLabel(weather.feelsLikeC)}" else "气象",
                 { dispatch(OrdoIntent.SwitchMode(OrdoMode.HUB)) },
-                transition.anchor(OrdoSharedKeys.WeatherPill).then(weatherPosition), compact = true, ink = weatherInk.color
+                weatherPosition, compact = true, ink = weatherInk.color
             )
             Spacer(Modifier.height(15.dp + stretch))
             Box(Modifier.fillMaxWidth().heightIn(min = 248.dp)) {
@@ -159,19 +158,16 @@ fun StreamScreen(
                     color = posterInk.color, weight = FontWeight.Bold, tracking = (-.03).em
                 )
                 SpectrumRail(
-                    palette, minute, edges, transition.anchor(OrdoSharedKeys.SpectrumRail)
-                        .align(Alignment.CenterStart).height(238.dp).width(49.dp),
+                    palette, minute, edges, Modifier.align(Alignment.CenterStart).height(238.dp).width(54.dp),
                     { dispatch(OrdoIntent.Scrub(it)) }, onScrubbing
                 )
-                Box(Modifier.align(Alignment.Center).fillMaxWidth().padding(start = 53.dp, end = 34.dp)) {
+                Box(Modifier.align(Alignment.Center).fillMaxWidth().padding(start = 58.dp, end = 34.dp)) {
                     if (selected != null && data != null) {
                         val week = weekNumber(data.term.date(), selected.date)
                         val alert = state.forecast.firstOrNull { it.date == selected.date.toString() }
                             ?.let { data.alertsFor(selected.course, it).firstOrNull()?.message }
-                        transition.course(selected.course.id, selected.date, Modifier.fillMaxWidth()) { bounds ->
-                            StreamCourseCard(selected, state, week, alert, bounds) {
-                                dispatch(OrdoIntent.Open(OrdoOverlay.Detail(selected.course.id, week, selected.date)))
-                            }
+                        StreamCourseCard(selected, state, week, alert, Modifier.fillMaxWidth()) {
+                            dispatch(OrdoIntent.Open(OrdoOverlay.Detail(selected.course.id, week, selected.date)))
                         }
                     } else {
                         GlassPanel(palette, Modifier.fillMaxWidth(), alpha = .72f) {
@@ -338,12 +334,13 @@ private fun SpectrumRail(
                 drawLayer(rail)
                 val y = top + length * if (dragging) draggedFraction else animated.value.coerceIn(0f, 1f)
                 val ink = inkAt(y)
-                drawLine(ink.color, Offset(2.dp.toPx(), y), Offset(20.dp.toPx(), y), 2.dp.toPx(), StrokeCap.Round)
-                drawCircle(ink.color, 2.dp.toPx(), Offset(20.dp.toPx(), y))
+                val pointer = Offset(17.dp.toPx(), y)
+                drawLine(ink.color, Offset(2.dp.toPx(), y), pointer, 2.dp.toPx(), StrokeCap.Round)
+                drawCircle(ink.color, 2.dp.toPx(), pointer)
             }
         })
         val labels = listOf("06:00", "10:15", "14:30", "18:45", "23:00")
-        Column(Modifier.fillMaxHeight().padding(start = 22.dp, top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.fillMaxHeight().padding(start = 26.dp, top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.SpaceBetween) {
             labels.forEach {
                 val (ink, measure) = localInk(defaultY = .54f)
                 Telemetry(it, 9.sp, measure, color = ink.color)

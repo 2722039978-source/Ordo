@@ -115,8 +115,8 @@ private fun MetricCard(
     title: String, glyph: OrdoGlyph?, palette: AtmosphericPalette, modifier: Modifier,
     content: @Composable () -> Unit
 ) {
-    GlassPanel(palette, modifier.heightIn(min = 152.dp), alpha = .70f, padding = PaddingValues(12.dp)) {
-        Column(Modifier.fillMaxWidth().heightIn(min = 126.dp), verticalArrangement = Arrangement.SpaceBetween) {
+    GlassPanel(palette, modifier.heightIn(min = 136.dp), alpha = .70f, padding = PaddingValues(12.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(min = 112.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (glyph == null) Telemetry("UV", 11.sp, weight = FontWeight.Black) else IconMark(glyph, Modifier.size(16.dp))
                 Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -153,10 +153,10 @@ private fun ScaleTrack(colors: List<Color>, fraction: Float, label: String) {
 private fun Compass(heading: String, degrees: Float, level: Int, warm: Color) {
     val ink = LocalContentColor.current
     Box(
-        Modifier.fillMaxWidth().height(108.dp).semantics { contentDescription = "${heading}风，$level 级" },
+        Modifier.fillMaxWidth().height(96.dp).semantics { contentDescription = "${heading}风，$level 级" },
         contentAlignment = Alignment.Center
     ) {
-        Box(Modifier.size(106.dp)) {
+        Box(Modifier.size(94.dp)) {
             Canvas(Modifier.fillMaxSize()) {
                 val radius = size.minDimension * .35f
                 val ring = radius * .49f

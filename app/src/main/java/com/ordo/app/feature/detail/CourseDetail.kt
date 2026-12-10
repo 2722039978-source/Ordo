@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -49,6 +50,7 @@ import com.ordo.app.core.designsystem.OrdoGlyph
 import com.ordo.app.core.designsystem.SwissPill
 import com.ordo.app.core.designsystem.Telemetry
 import com.ordo.app.core.designsystem.examCountdown
+import com.ordo.app.core.designsystem.spectrumLerp
 import com.ordo.app.core.domain.minutesLabel
 import com.ordo.app.core.domain.weekdays
 import com.ordo.app.feature.importer.format.ConflictResolver
@@ -111,6 +113,7 @@ fun CourseDetailContent(
             Text("课程色标", fontSize = 13.sp)
             palette.stops.forEachIndexed { index, color ->
                 val active = index == course.paletteStopIndex
+                val swatch = if (index == 0) spectrumLerp(color, Color.White, 0.10f) else color
                 Box(
                     Modifier.size(38.dp).clip(CircleShape).clickable(role = Role.Button) {
                         dispatch(OrdoIntent.SetStop(course.id, index))
@@ -118,8 +121,10 @@ fun CourseDetailContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Box(
-                        Modifier.size(30.dp).border(if (active) 1.5.dp else 1.dp, ink.copy(alpha = if (active) .93f else .23f), CircleShape)
-                            .padding(4.dp).background(color, CircleShape)
+                        Modifier.size(30.dp)
+                            .border(if (active) 2.dp else 1.dp, ink.copy(alpha = if (active) 1f else .23f), CircleShape)
+                            .padding(4.dp).background(swatch, CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape)
                     )
                 }
             }
@@ -144,7 +149,7 @@ fun CourseDetailContent(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             SwissPill(if (editing) "收起编辑" else "编辑", { editing = !editing }, Modifier.weight(1f), active = !editing)
             SwissPill("复制", { dispatch(OrdoIntent.Copy(course.id)) })
-            SwissPill("删除", { dispatch(OrdoIntent.Delete(course.id)) }, ink = palette.stops[3])
+            SwissPill("删除", { dispatch(OrdoIntent.Delete(course.id)) }, ink = Color(0xFFFF7A7A))
         }
     }
 }

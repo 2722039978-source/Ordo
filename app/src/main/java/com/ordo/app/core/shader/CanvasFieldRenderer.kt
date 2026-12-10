@@ -10,7 +10,10 @@ import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
 import com.ordo.app.core.designsystem.FieldOperator
+import com.ordo.app.core.designsystem.spectrumLerp
 import com.ordo.app.core.domain.WeatherVector
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -22,10 +25,12 @@ import kotlin.math.sqrt
 internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRenderer {
     private val backgroundPaint = Paint(Paint.DITHER_FLAG)
     private val scrimPaint = Paint(Paint.DITHER_FLAG)
-    private val warmDigitPaint = digitPaint(WarmInk)
-    private val coolDigitPaint = digitPaint(CoolInk)
-    private val warmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = WarmInk }
-    private val coolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = CoolInk }
+    private val coolDigitPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = PorterDuffColorFilter(AtmosphericOptics.CoolInk, PorterDuff.Mode.SRC_IN)
+    }
+    private val coolPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = AtmosphericOptics.CoolInk }
+    private val warmPaints = Array(InkToneSteps + 1) { Paint(Paint.ANTI_ALIAS_FLAG) }
+    private val warmDigitPaints = Array(InkToneSteps + 1) { Paint(Paint.FILTER_BITMAP_FLAG) }
     private val digitDestination = RectF()
     private val transform = Matrix()
     private val inverse = Matrix()
@@ -48,7 +53,6 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
 
     private var cellLuma = FloatArray(0)
     private var cellSeed = FloatArray(0)
-    private var cellGrainSeedY = FloatArray(0)
     private var rippleDistance = FloatArray(0)
     private var columnRainSpeed = IntArray(0)
     private var columnRainStart = FloatArray(0)
@@ -87,7 +91,6 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
             val cells = columns * rows
             cellLuma = FloatArray(cells)
             cellSeed = FloatArray(cells)
-            cellGrainSeedY = FloatArray(cells)
             rippleDistance = FloatArray(cells)
             rowFog = FloatArray(rows)
             columnTick = IntArray(columns) { Int.MIN_VALUE }
@@ -98,11 +101,6 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
                 if (hash21(x, 3f) < 0.38f) 0 else 4 + (hash21(x, 7.1f) * 6f).toInt()
             }
             columnRainStart = FloatArray(columns) { column -> hash21(column.toFloat(), 17.7f) * 19f }
-            for (column in 0 until columns) {
-                for (row in 0 until rows) {
-                    cellGrainSeedY[column * rows + row] = hash21(row.toFloat(), column.toFloat())
-                }
-            }
         }
         val changed = countChanged || frame.cellPx != cellPx
         cellPx = frame.cellPx
@@ -116,11 +114,18 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
         backgroundPaint.shader = gradient
         for (index in palette.indices) {
             val stop = palette[index]
-            stopLuma[index] = (Color.red(stop) * 0.299f + Color.green(stop) * 0.587f +
-                Color.blue(stop) * 0.114f) / 255f
+            stopLuma[index] = AtmosphericOptics.spectrumLuma(Color.red(stop) / 255f, Color.green(stop) / 255f, Color.blue(stop) / 255f)
         }
 
         val zenith = palette[0]
+        val warm = ComposeColor(AtmosphericOptics.WarmInk)
+        val dark = ComposeColor(zenith)
+        // Cache the filters per palette so digit cells do not allocate them while drawing.
+        for (index in warmPaints.indices) {
+            val tone = spectrumLerp(warm, dark, index.toFloat() / InkToneSteps).toArgb()
+            warmPaints[index].color = tone
+            warmDigitPaints[index].colorFilter = PorterDuffColorFilter(tone, PorterDuff.Mode.SRC_IN)
+        }
         val scale = AtmosphericOptics.ScrimInkScale
         val ink = Color.rgb(
             (Color.red(zenith) * scale).roundToInt(),
@@ -239,6 +244,8 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
         val rain = frame.weather == WeatherVector.RAIN
         val wind = frame.weather == WeatherVector.WIND
         val fog = frame.weather == WeatherVector.FOG
+        val digits = frame.operator == FieldOperator.DIGITS
+        val grain = frame.operator == FieldOperator.GRAIN
         val weatherFade = if (frame.weather == WeatherVector.DUSK) 0.90f else 1f
         for (column in 0 until columns) {
             val x = column * cellPx
@@ -251,11 +258,9 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
                 val centerY = y + cellPx * 0.5f
                 val light = cellLuma[index]
                 val energy = AtmosphericOptics.rippleEnergy(rippleDistance[index], front, cellPx, frame.rippleAge)
-                val seed = if (energy > 0f) {
-                    hash21(seedX, row + columnYShift[column] + energy * 9f)
-                } else {
-                    cellSeed[index]
-                }
+                val seedY = row + columnYShift[column] + energy * 9f
+                val seed = if (energy > 0f) hash21(seedX, seedY) else cellSeed[index]
+                if (grain && seed <= 0.46f - energy * 0.32f) continue
                 val rainHead = if (rainColumn) {
                     val streak = fract((row - columnFall[column] + columnRainStart[column]) / 19f)
                     val lead = ((streak - 0.62f) / 0.38f).coerceIn(0f, 1f)
@@ -264,48 +269,41 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
                     0f
                 }
                 val fade = if (fog) rowFog[row] else weatherFade
-                val opacity = ((0.11f + 0.17f * light) * fade + rainHead + energy * 0.38f)
-                    .coerceAtMost(0.65f)
-                val alpha = (opacity * 255).roundToInt()
+                val highlight = AtmosphericOptics.highlightInkMix(light)
+                val opacity = AtmosphericOptics.markOpacity(light, fade, rainHead, energy, highlight)
+                val tone = (highlight * InkToneSteps).roundToInt()
                 val bright = light > 0.42f
+                val paint = if (digits) {
+                    if (bright) warmDigitPaints[tone] else coolDigitPaint
+                } else {
+                    if (bright) warmPaints[tone] else coolPaint
+                }
+                paint.alpha = (opacity * 255).roundToInt()
                 when (frame.operator) {
                     FieldOperator.DIGITS -> {
                         val digit = (light * 7f + seed * 3f + energy * 5f).toInt().coerceIn(0, 9)
-                        val paint = if (bright) warmDigitPaint else coolDigitPaint
-                        paint.alpha = alpha
                         digitDestination.set(x, y, x + cellPx, y + cellPx)
                         canvas.drawBitmap(atlas.bitmap, atlas.bounds[digit], digitDestination, paint)
                     }
                     FieldOperator.DOTS -> {
-                        val paint = if (bright) warmPaint else coolPaint
-                        paint.alpha = alpha
                         val radius = cellPx * (0.12f + light * 0.22f + seed * 0.08f + energy * 0.16f)
                         canvas.drawCircle(centerX, centerY, radius, paint)
                     }
                     FieldOperator.LINES -> {
-                        val paint = if (bright) warmPaint else coolPaint
-                        paint.alpha = alpha
                         val halfStroke = cellPx * (0.09f + light * 0.22f + energy * 0.22f) * 0.5f
                         val scanY = centerY + if (wind) (seed - 0.5f) * cellPx * 0.20f else 0f
                         val inset = cellPx * 0.06f
                         canvas.drawRect(x + inset, scanY - halfStroke, x + cellPx - inset, scanY + halfStroke, paint)
                     }
                     FieldOperator.GRAIN -> {
-                        if (seed <= 0.46f - energy * 0.32f) continue
-                        val paint = if (bright) warmPaint else coolPaint
-                        paint.alpha = alpha
                         val grainX = centerX + (seed - 0.5f) * cellPx * 0.6f
-                        val grainY = centerY + (cellGrainSeedY[index] - 0.5f) * cellPx * 0.6f
+                        val grainY = centerY + (hash21(seedY + 19.19f, seedX + 71.71f) - 0.5f) * cellPx * 0.6f
                         val radius = cellPx * if (energy > 0.2f) 0.078f else 0.053f
                         canvas.drawRect(grainX - radius, grainY - radius, grainX + radius, grainY + radius, paint)
                     }
                 }
             }
         }
-    }
-
-    private fun digitPaint(ink: Int): Paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-        colorFilter = PorterDuffColorFilter(ink, PorterDuff.Mode.SRC_IN)
     }
 
     private fun fract(value: Float): Float = value - floor(value)
@@ -318,8 +316,7 @@ internal class CanvasFieldRenderer(private val atlas: DigitAtlas) : FieldRendere
     }
 
     private companion object {
-        const val WarmInk = 0xFFFFFAF0.toInt()
-        const val CoolInk = 0xFFC2D9FA.toInt()
+        const val InkToneSteps = 32
         val GradientStops = floatArrayOf(0f, 0.25f, 0.50f, 0.75f, 1f)
         val ScrimStops = floatArrayOf(0f, AtmosphericOptics.ScrimInnerRadius / AtmosphericOptics.ScrimOuterRadius, 1f)
     }

@@ -40,13 +40,11 @@ import com.ordo.app.core.designsystem.GlassPanel
 import com.ordo.app.core.designsystem.Telemetry
 import com.ordo.app.core.domain.ForecastDay
 import com.ordo.app.core.domain.minutesLabel
-import com.ordo.app.core.motion.OrdoSharedKeys
-import com.ordo.app.feature.shell.SceneTransition
 
 @Composable
 fun WeatherCourseChart(
     day: ForecastDay, courses: List<CourseEntity>, minute: Int, palette: AtmosphericPalette,
-    transition: SceneTransition, open: (CourseEntity) -> Unit
+    open: (CourseEntity) -> Unit
 ) {
     GlassPanel(palette, Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -56,7 +54,7 @@ fun WeatherCourseChart(
                 Telemetry("温度 ${day.minC}°–${day.maxC}°", 11.sp, color = ink.copy(alpha = .8f))
                 Text("柱状 · 降水概率", fontSize = 11.sp, color = ink.copy(alpha = .8f))
             }
-            Box(transition.anchor(OrdoSharedKeys.SpectrumRail, Modifier.fillMaxWidth().height(119.dp))
+            Box(Modifier.fillMaxWidth().height(119.dp)
                 .semantics { contentDescription = "全天温度最低 ${day.minC} 度，最高 ${day.maxC} 度的逐时曲线与降水概率" }
                 .drawWithCache {
                     val high = day.hours.maxOfOrNull { it.tempC } ?: day.maxC

@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
-
 package com.ordo.app.feature.shell
 
 import android.os.SystemClock
@@ -8,14 +6,20 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Transition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,16 +33,17 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
@@ -50,10 +55,10 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -69,9 +74,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.FrameRateCategory
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -94,7 +107,6 @@ import com.ordo.app.core.designsystem.SwissPill
 import com.ordo.app.core.designsystem.localInk
 import com.ordo.app.core.domain.SpectrumEnd
 import com.ordo.app.core.domain.SpectrumStart
-import com.ordo.app.core.motion.OrdoSharedKeys
 import com.ordo.app.core.motion.OrdoSprings
 import com.ordo.app.core.motion.PinchToMorph
 import com.ordo.app.core.shader.AtmosphericFieldCanvas
@@ -160,14 +172,20 @@ fun AtmosphericScaffold(model: OrdoViewModel) {
     val frameRateDemand = remember { mutableStateOf(false) }
     val setFrameRateDemand = remember { { active: Boolean -> frameRateDemand.value = active } }
     val pointerActive = remember { mutableStateOf(false) }
-    val sheetSettling = remember { mutableStateOf(false) }
-    val onSheetSettling = remember { { active: Boolean -> sheetSettling.value = active } }
+    val sheetMoving = remember { mutableStateOf(false) }
+    val onSheetMotion = remember { { active: Boolean -> sheetMoving.value = active } }
     val scrollObserver = remember(scope) { ScrollFrameDemand(scope) }
     val sceneTransition = updateTransition(controls.mode, label = "光谱形态")
-    val overlayTransition = updateTransition(controls.overlay, label = "底部浮层")
-    val activeHero = rememberActiveHero(state)
+    val sceneOffset = with(LocalDensity.current) { 24.dp.roundToPx() }
     val current = rememberUpdatedState(controls)
     val back = { model.dispatch(OrdoIntent.Back) }
+    val interactionActive: () -> Boolean = remember(sceneTransition, scrollObserver) {
+        {
+            pointerActive.value || scrollObserver.active || scrubbing.value || sheetMoving.value ||
+                pinch.floatValue > 0f || settle.isRunning || remaining.isRunning || settledPhase.isRunning ||
+                sceneTransition.hasVisualMotion()
+        }
+    }
     BackHandler(controls.overlay != null || controls.mode != OrdoMode.STREAM, onBack = back)
     FieldSystemBars(field)
 
@@ -183,140 +201,123 @@ fun AtmosphericScaffold(model: OrdoViewModel) {
 
     OrdoTheme(palette) {
         CompositionLocalProvider(LocalFieldInk provides field) {
-            SharedTransitionLayout(Modifier.fillMaxSize()) {
-                val shared = this
-                val interactionActive: () -> Boolean = remember(shared, sceneTransition, overlayTransition) {
-                    {
-                        pointerActive.value || scrollObserver.active || scrubbing.value || sheetSettling.value ||
-                            pinch.floatValue > 0f || settle.isRunning || remaining.isRunning || settledPhase.isRunning ||
-                            shared.isTransitionActive || sceneTransition.hasVisualMotion() || overlayTransition.hasVisualMotion()
-                    }
-                }
-                FrameRateBox(
-                    frameRateDemand,
-                    Modifier.fillMaxSize().onSizeChanged { field.rootSize = it }.nestedScroll(scrollObserver)
-                        .pointerInput(Unit) {
-                            var settleJob: Job? = null
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
-                                pointerActive.value = true
-                                try {
-                                    val scene = current.value
-                                    val canPinch = scene.overlay == null && scene.mode != OrdoMode.HUB
-                                    var totalZoom = 1f
-                                    var twoFingers = false
-                                    var moved = false
-                                    var end = down.position
-                                    var consumed = down.isConsumed
-                                    do {
-                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                        if (event.changes.count { it.pressed && it.previousPressed } >= 2 && canPinch) {
-                                            if (!twoFingers) {
-                                                settleJob?.cancel()
-                                                pinching.value = true
-                                                twoFingers = true
-                                            }
-                                            totalZoom *= event.calculateZoom()
-                                            pinch.floatValue = PinchToMorph.progress(totalZoom, scene.mode == OrdoMode.STREAM)
-                                            event.changes.forEach { it.consume() }
+            FrameRateBox(
+                frameRateDemand,
+                Modifier.fillMaxSize().onSizeChanged { field.rootSize = it }.nestedScroll(scrollObserver)
+                    .pointerInput(Unit) {
+                        var settleJob: Job? = null
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+                            pointerActive.value = true
+                            try {
+                                val scene = current.value
+                                val canPinch = scene.overlay == null && scene.mode != OrdoMode.HUB
+                                var totalZoom = 1f
+                                var twoFingers = false
+                                var moved = false
+                                var end = down.position
+                                var consumed = down.isConsumed
+                                do {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.count { it.pressed && it.previousPressed } >= 2 && canPinch) {
+                                        if (!twoFingers) {
+                                            settleJob?.cancel()
+                                            pinching.value = true
+                                            twoFingers = true
                                         }
-                                        event.changes.firstOrNull { it.id == down.id }?.let { change ->
-                                            end = change.position
-                                            moved = moved || (end - down.position).getDistance() > viewConfiguration.touchSlop
-                                        }
-                                        val final = awaitPointerEvent(PointerEventPass.Final)
-                                        consumed = consumed || final.changes.any { it.isConsumed }
-                                    } while (event.changes.any { it.pressed })
-                                    if (twoFingers && PinchToMorph.canCommit(pinch.floatValue)) {
-                                        model.dispatch(OrdoIntent.SwitchMode(
-                                            if (scene.mode == OrdoMode.STREAM) OrdoMode.MATRIX else OrdoMode.STREAM
-                                        ))
-                                    } else if (!twoFingers && !moved && !consumed && scene.overlay == null) pulse(end)
-                                } finally {
-                                    if (pinching.value) {
-                                        pinching.value = false
-                                        val released = pinch.floatValue
-                                        settleJob = scope.launch {
-                                            settle.snapTo(released)
-                                            pinch.floatValue = 0f
-                                            if (released > 0f) settle.animateTo(0f, OrdoSprings.MorphContainer.spec())
-                                        }
+                                        totalZoom *= event.calculateZoom()
+                                        pinch.floatValue = PinchToMorph.progress(totalZoom, scene.mode == OrdoMode.STREAM)
+                                        event.changes.forEach { it.consume() }
                                     }
-                                    pointerActive.value = false
+                                    event.changes.firstOrNull { it.id == down.id }?.let { change ->
+                                        end = change.position
+                                        moved = moved || (end - down.position).getDistance() > viewConfiguration.touchSlop
+                                    }
+                                    val final = awaitPointerEvent(PointerEventPass.Final)
+                                    consumed = consumed || final.changes.any { it.isConsumed }
+                                } while (event.changes.any { it.pressed })
+                                if (twoFingers && PinchToMorph.canCommit(pinch.floatValue)) {
+                                    model.dispatch(OrdoIntent.SwitchMode(
+                                        if (scene.mode == OrdoMode.STREAM) OrdoMode.MATRIX else OrdoMode.STREAM
+                                    ))
+                                } else if (!twoFingers && !moved && !consumed && scene.overlay == null) pulse(end)
+                            } finally {
+                                if (pinching.value) {
+                                    pinching.value = false
+                                    val released = pinch.floatValue
+                                    settleJob = scope.launch {
+                                        settle.snapTo(released)
+                                        pinch.floatValue = 0f
+                                        if (released > 0f) settle.animateTo(0f, OrdoSprings.MorphContainer.spec())
+                                    }
                                 }
+                                pointerActive.value = false
                             }
                         }
+                    }
+            ) {
+                AtmosphericFieldCanvas(
+                    palette, state.settings.operator, state.settings.cellDp,
+                    state.weather?.vectorValue() ?: state.settings.scene,
+                    timePhaseProvider, matrixScrimProvider, rippleProvider, interactionActive, Modifier.fillMaxSize(),
+                    onTiltChanged = tiltCallback, onRefreshDemandChanged = setFrameRateDemand
+                )
+                Column(
+                    Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    AtmosphericFieldCanvas(
-                        palette, state.settings.operator, state.settings.cellDp,
-                        state.weather?.vectorValue() ?: state.settings.scene,
-                        timePhaseProvider, matrixScrimProvider, rippleProvider, interactionActive, Modifier.fillMaxSize(),
-                        onTiltChanged = tiltCallback, onRefreshDemandChanged = setFrameRateDemand
-                    )
-                    sceneTransition.AnimatedContent(
-                        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)
-                            .graphicsLayer {
+                    Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                        sceneTransition.AnimatedContent(
+                            modifier = sceneTransition.activeFrameRateVote().fillMaxSize().graphicsLayer {
                                 val live = pinch.floatValue
                                 val progress = if (pinching.value || live > 0f) live else settle.value
                                 val scale = 1f - 0.12f * progress
                                 scaleX = scale
                                 scaleY = scale
                             },
-                        transitionSpec = {
-                            (fadeIn(OrdoSprings.MorphContainer.spec()) togetherWith
-                                fadeOut(OrdoSprings.MorphContainer.spec())).using(null)
-                        }
-                    ) { mode ->
-                        val transition = rememberSceneTransition(
-                            shared, this, controls.mode == mode, controls.overlay as? OrdoOverlay.Detail, activeHero,
-                            previousDetail = overlayTransition.currentState as? OrdoOverlay.Detail
-                        )
-                        SceneFrame(mode, transition, sceneTransition.activeFrameRateVote(), model::dispatch) {
+                            transitionSpec = {
+                                val dir = targetState.ordinal.compareTo(initialState.ordinal)
+                                val enter = fadeIn(tween(210, delayMillis = 65, easing = FastOutSlowInEasing)) +
+                                    slideInHorizontally(spring(dampingRatio = 0.92f, stiffness = 460f)) { dir * sceneOffset } +
+                                    scaleIn(spring(dampingRatio = 0.92f, stiffness = 460f), initialScale = 0.98f)
+                                val exit = fadeOut(tween(95, easing = FastOutLinearInEasing)) +
+                                    slideOutHorizontally(tween(110)) { -dir * sceneOffset }
+                                (enter togetherWith exit).using(null)
+                            }
+                        ) { mode ->
                             when (mode) {
-                                OrdoMode.STREAM -> StreamScreen(state, transition, model::dispatch, pulse) { scrubbing.value = it }
-                                OrdoMode.MATRIX -> MatrixScreen(state, transition, model::dispatch) {
+                                OrdoMode.STREAM -> StreamScreen(state, model::dispatch, pulse) { scrubbing.value = it }
+                                OrdoMode.MATRIX -> MatrixScreen(state, model::dispatch) {
                                     export.launch("ORDO-${state.today}.ics")
                                 }
-                                OrdoMode.HUB -> HubScreen(state, transition, model::dispatch, pulse)
+                                OrdoMode.HUB -> HubScreen(state, model::dispatch, pulse)
                             }
                         }
                     }
-
-                    overlayTransition.AnimatedContent(
-                        modifier = Modifier.fillMaxSize(),
-                        transitionSpec = {
-                            (slideInVertically(OrdoSprings.SheetDetent.spec()) { it / 3 } + fadeIn(OrdoSprings.SheetDetent.spec()))
-                                .togetherWith(slideOutVertically(OrdoSprings.SheetDetent.spec()) { it / 4 } +
-                                    fadeOut(OrdoSprings.SheetDetent.spec())).using(null)
-                        }
-                    ) { overlay ->
-                        if (overlay != null) {
-                            val transition = rememberSceneTransition(shared, this, true, null, null)
-                            val course = (overlay as? OrdoOverlay.Detail)?.let { detail ->
-                                state.schedule?.courses?.firstOrNull { it.id == detail.courseId }
-                            }
-                            val vote = overlayTransition.activeFrameRateVote()
-                            val sheet = if (course != null) transition.anchor(OrdoSharedKeys.course(course.id), vote) else vote
-                            BottomSheet(sheet, back, onSheetSettling) {
-                                when (overlay) {
-                                    is OrdoOverlay.Detail -> if (course != null) {
-                                        CourseDetailContent(course, overlay, state, model::dispatch, pulse)
-                                    }
-                                    is OrdoOverlay.Importer -> state.schedule?.let { data ->
-                                        ImporterContent(
-                                            palette, data.term.date(), data.term.sections(),
-                                            data.courses.map { it.importItem() }, overlay.tab, state.settings.mockVision,
-                                            { model.dispatch(OrdoIntent.MockVision(it)) }, model.vision, model::importSchedule, back
-                                        )
-                                    }
-                                    OrdoOverlay.Palette -> PaletteContent(state, model::dispatch)
-                                }
-                            }
-                        } else Box(Modifier.fillMaxSize())
-                    }
-                    SnackbarHost(effects, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
-                        .padding(bottom = 64.dp))
+                    ModeNavigation(controls.mode, model::dispatch)
                 }
+
+                BottomSheet(controls.overlay, back, onSheetMotion) { overlay ->
+                    when (overlay) {
+                        is OrdoOverlay.Detail -> {
+                            state.schedule?.courses?.firstOrNull { it.id == overlay.courseId }?.let { course ->
+                                CourseDetailContent(course, overlay, state, model::dispatch, pulse)
+                            }
+                        }
+                        is OrdoOverlay.Importer -> state.schedule?.let { data ->
+                            ImporterContent(
+                                palette, data.term.date(), data.term.sections(),
+                                data.courses.map { it.importItem() }, overlay.tab, state.settings.mockVision,
+                                { model.dispatch(OrdoIntent.MockVision(it)) }, model.vision, model::importSchedule, back
+                            )
+                        }
+                        OrdoOverlay.Palette -> PaletteContent(state, model::dispatch)
+                    }
+                }
+                SnackbarHost(
+                    effects, Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(bottom = 64.dp)
+                )
             }
         }
     }
@@ -382,73 +383,172 @@ private fun FrameRateBox(
 }
 
 @Composable
-private fun SceneFrame(
-    mode: OrdoMode, transition: SceneTransition, modifier: Modifier, dispatch: (OrdoIntent) -> Unit,
-    content: @Composable () -> Unit
-) {
-    Column(modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
-        val (ink, measure) = localInk(defaultY = 0.92f)
-        val shape = RoundedCornerShape(50)
-        Row(
-            transition.anchor(OrdoSharedKeys.ModeCapsule, Modifier.padding(bottom = 7.dp, top = 6.dp))
-                .then(measure).clip(shape).background(ink.color.copy(alpha = 0.08f))
-                .border(1.dp, ink.color.copy(alpha = ink.hairline), shape).padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            OrdoMode.entries.forEach { item ->
-                SwissPill(item.label, { dispatch(OrdoIntent.SwitchMode(item)) }, active = item == mode, compact = true, ink = ink.color)
-            }
+private fun ModeNavigation(mode: OrdoMode, dispatch: (OrdoIntent) -> Unit) {
+    val (fieldInk, measure) = localInk(defaultY = 0.92f)
+    val surface by animateColorAsState(
+        targetValue = if (fieldInk.color == ContrastPolarityEngine.lightInk) {
+            LocalFieldInk.current.palette.stops.first().copy(alpha = 0.74f)
+        } else {
+            Color.White.copy(alpha = 0.68f)
+        },
+        animationSpec = tween(180), label = "底部导航底色"
+    )
+    val (ink, inactiveFill) = modeNavigationColors(surface)
+    val shape = RoundedCornerShape(50)
+    Row(
+        Modifier.padding(bottom = 7.dp, top = 6.dp).then(measure).clip(shape).background(surface)
+            .border(1.dp, ink.copy(alpha = 0.24f), shape).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        OrdoMode.entries.forEach { item ->
+            SwissPill(
+                item.label, { dispatch(OrdoIntent.SwitchMode(item)) }, active = item == mode,
+                compact = true, ink = ink, inactiveFill = inactiveFill
+            )
         }
     }
 }
 
+internal data class ModeNavigationColors(val ink: Color, val inactiveFill: Color)
+
+internal fun modeNavigationColors(surface: Color): ModeNavigationColors {
+    // Keep the labels legible while the translucent surface crosses through intermediate tones.
+    // These sRGB channel limits give at least 4.5:1 against the text, even over black or white.
+    return if (surface.luminance() < 0.24f) {
+        val brightest = surface.compositeOver(Color.White).let { maxOf(it.red, it.green, it.blue) }
+        val alpha = 1f - 0.435f / brightest.coerceAtLeast(0.435f)
+        ModeNavigationColors(ContrastPolarityEngine.lightInk, Color.Black.copy(alpha = alpha.coerceAtLeast(0.10f)))
+    } else {
+        val darkest = surface.compositeOver(Color.Black).let { minOf(it.red, it.green, it.blue) }
+        val alpha = (0.50f - darkest) / (1f - darkest).coerceAtLeast(0.50f)
+        ModeNavigationColors(ContrastPolarityEngine.darkInk, Color.White.copy(alpha = alpha.coerceAtLeast(0.10f)))
+    }
+}
+
+private const val SheetScrimOpacity = 0.44f
+
 @Composable
 private fun BottomSheet(
-    modifier: Modifier, onClose: () -> Unit, onSettling: (Boolean) -> Unit,
-    content: @Composable ColumnScope.() -> Unit
+    activeOverlay: OrdoOverlay?, onClose: () -> Unit, onMotion: (Boolean) -> Unit,
+    content: @Composable ColumnScope.(OrdoOverlay) -> Unit
 ) {
-    val density = LocalDensity.current
-    val shift = remember { Animatable(0f) }
-    var dragged by remember { mutableFloatStateOf(0f) }
-    val field = LocalFieldInk.current
-    val panelColor = field.palette.stops.first().copy(alpha = 0.96f)
-    val ink = ContrastPolarityEngine.on(field.palette.stops.first())
-    val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.36f))) {
-        Box(Modifier.matchParentSize().clickable(onClickLabel = "关闭浮层", onClick = onClose))
-        Column(
-            modifier.align(Alignment.BottomCenter).widthIn(max = 620.dp).fillMaxWidth()
-                .heightIn(max = maxHeight * 0.90f)
-                .graphicsLayer { translationY = maxOf(shift.value, dragged) }
-                .clip(shape).background(panelColor).border(1.dp, ink.color.copy(alpha = ink.hairline), shape)
-                .windowInsetsPadding(WindowInsets.safeDrawing),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                Modifier.fillMaxWidth().height(27.dp).semantics { contentDescription = "向下拖动关闭浮层" }
-                    .draggable(
-                        rememberDraggableState { dragged = (dragged + it).coerceAtLeast(0f) },
-                        Orientation.Vertical,
-                        onDragStarted = { dragged = shift.value; shift.snapTo(0f) },
-                        onDragStopped = { velocity ->
-                            if (dragged > with(density) { 60.dp.toPx() } || velocity > 850f) onClose()
-                            else {
-                                onSettling(true)
-                                try {
-                                    shift.snapTo(dragged)
-                                    dragged = 0f
-                                    shift.animateTo(0f, OrdoSprings.SheetDetent.spec())
-                                } finally {
-                                    onSettling(false)
-                                }
-                            }
-                        }
-                    ), contentAlignment = Alignment.Center
-            ) {
-                Spacer(Modifier.width(40.dp).height(4.dp).clip(RoundedCornerShape(50)).background(ink.color.copy(alpha = .42f)))
+    val open = activeOverlay != null
+    val currentOpen = rememberUpdatedState(open)
+    var lastOverlay by remember { mutableStateOf<OrdoOverlay?>(null) }
+    val position = remember { Animatable(1f, visibilityThreshold = 0.001f) }
+    var dragged by remember { mutableStateOf<Float?>(null) }
+    val scrim = animateFloatAsState(
+        targetValue = if (open) SheetScrimOpacity else 0f,
+        animationSpec = tween(if (open) 220 else 180), label = "底部浮层暗幕"
+    )
+    SideEffect {
+        if (activeOverlay != null) lastOverlay = activeOverlay
+    }
+    LaunchedEffect(open) {
+        if (open || lastOverlay != null) {
+            dragged?.let {
+                position.snapTo(it)
+                dragged = null
             }
-            CompositionLocalProvider(LocalContentColor provides ink.color) { content() }
+            if (open) {
+                position.animateTo(0f, OrdoSprings.SheetDetent.spec())
+            } else {
+                position.animateTo(1f, tween(200, easing = FastOutLinearInEasing))
+                lastOverlay = null
+            }
+        }
+    }
+    val moving by remember {
+        derivedStateOf(structuralEqualityPolicy()) {
+            val isOpen = currentOpen.value
+            val scrimTarget = if (isOpen) SheetScrimOpacity else 0f
+            val panelPending = if (isOpen) position.value != 0f else lastOverlay != null
+            position.isRunning || panelPending || dragged != null || scrim.value != scrimTarget
+        }
+    }
+    LaunchedEffect(onMotion) {
+        snapshotFlow { moving }.collect(onMotion)
+    }
+
+    if (!open && lastOverlay == null && !moving) return
+    Box(Modifier.fillMaxSize().then(highRefreshVote(moving))) {
+        val dismissOnTap = if (open) {
+            Modifier.clickable(interactionSource = null, indication = null, onClickLabel = "关闭浮层", onClick = onClose)
+        } else Modifier
+        Box(Modifier.matchParentSize().drawBehind { drawRect(Color.Black, alpha = scrim.value) }.then(dismissOnTap))
+
+        if (open || lastOverlay != null) {
+            val renderedSheet = rememberGraphicsLayer()
+            Box(
+                Modifier.matchParentSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .padding(top = 16.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                if (activeOverlay != null) {
+                    val panelColor = LocalFieldInk.current.palette.stops.first().copy(alpha = 1f)
+                    val ink = ContrastPolarityEngine.on(panelColor)
+                    val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                    val dismissDistance = with(LocalDensity.current) { 60.dp.toPx() }
+                    Column(
+                        Modifier.widthIn(max = 620.dp).fillMaxWidth()
+                            .graphicsLayer { translationY = size.height * (dragged ?: position.value).coerceIn(0f, 1f) }
+                            .drawWithContent {
+                                renderedSheet.record { this@drawWithContent.drawContent() }
+                                drawLayer(renderedSheet)
+                            }
+                            .clip(shape).background(panelColor).border(1.dp, ink.color.copy(alpha = ink.hairline), shape)
+                            .pointerInput(Unit) {
+                                // The live panel sits above the scrim, including where it has no buttons.
+                                awaitPointerEventScope { while (true) awaitPointerEvent() }
+                            }
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                            .imePadding(),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth().height(27.dp).semantics { contentDescription = "向下拖动关闭浮层" }
+                                .draggable(
+                                    rememberDraggableState { delta ->
+                                        val height = renderedSheet.size.height.coerceAtLeast(1)
+                                        dragged = ((dragged ?: position.value) + delta / height).coerceIn(0f, 1f)
+                                    },
+                                    Orientation.Vertical,
+                                    onDragStarted = {
+                                        dragged = position.value.coerceIn(0f, 1f)
+                                        position.stop()
+                                    },
+                                    onDragStopped = { velocity ->
+                                        if (!currentOpen.value) return@draggable
+                                        dragged?.let { released ->
+                                            if (released * renderedSheet.size.height > dismissDistance || velocity > 850f) {
+                                                onClose()
+                                            } else {
+                                                position.snapTo(released)
+                                                dragged = null
+                                                position.animateTo(0f, OrdoSprings.SheetDetent.spec())
+                                            }
+                                        }
+                                    }
+                                )
+                        ) {
+                            Spacer(
+                                Modifier.align(Alignment.TopCenter).padding(top = 9.dp).width(40.dp).height(4.dp)
+                                    .clip(RoundedCornerShape(50)).background(ink.color.copy(alpha = 0.42f))
+                            )
+                        }
+                        CompositionLocalProvider(LocalContentColor provides ink.color) { content(activeOverlay) }
+                    }
+                } else {
+                    // Only the last drawn frame slides out. All controls leave composition immediately.
+                    Box(Modifier.matchParentSize().drawBehind {
+                        val sheet = renderedSheet.size
+                        val fraction = (dragged ?: position.value).coerceIn(0f, 1f)
+                        translate((size.width - sheet.width) / 2f, size.height - sheet.height * (1f - fraction)) {
+                            drawLayer(renderedSheet)
+                        }
+                    })
+                }
+            }
         }
     }
 }

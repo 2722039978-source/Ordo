@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -33,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.ordo.app.core.database.GridSpacingOptions
 import com.ordo.app.core.designsystem.AtmosphericPalette
 import com.ordo.app.core.designsystem.AtmosphericPalettes
 import com.ordo.app.core.designsystem.ContrastPolarityEngine
@@ -40,6 +42,8 @@ import com.ordo.app.core.designsystem.FieldOperator
 import com.ordo.app.core.designsystem.OrdoGlyph
 import com.ordo.app.core.designsystem.SwissPill
 import com.ordo.app.core.designsystem.Telemetry
+import com.ordo.app.core.designsystem.spectrumLerp
+import com.ordo.app.core.shader.AtmosphericOptics
 import com.ordo.app.feature.shell.OrdoIntent
 import com.ordo.app.feature.shell.OrdoUiState
 
@@ -66,7 +70,13 @@ fun PaletteContent(state: OrdoUiState, dispatch: (OrdoIntent) -> Unit) {
                 }
             }
         }
-        Text("点阵算子", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("点阵算子", Modifier.weight(1f), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            SwissPill(
+                "恢复默认", { dispatch(OrdoIntent.ResetPaletteVisualDefaults) }, compact = true,
+                enabled = settings.operator != active.defaultOperator || settings.cellDp != active.defaultCellDp
+            )
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FieldOperator.entries.forEach { operator ->
                 SwissPill(operator.label, { dispatch(OrdoIntent.Operator(operator)) },
@@ -75,11 +85,9 @@ fun PaletteContent(state: OrdoUiState, dispatch: (OrdoIntent) -> Unit) {
         }
         Text("网格间距 · ${settings.cellDp} dp", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf(12, 16, 20).forEach { step ->
+            GridSpacingOptions.forEach { step ->
                 SwissPill("${step} dp", { dispatch(OrdoIntent.Grid(step)) }, Modifier.weight(1f), compact = true, active = settings.cellDp == step)
             }
-            if (active.defaultCellDp == 14) SwissPill("14 dp", { dispatch(OrdoIntent.Grid(14)) },
-                Modifier.weight(1f), compact = true, active = settings.cellDp == 14, description = "冲绳正午默认间距 14 dp")
         }
     }
 }
@@ -100,9 +108,14 @@ private fun Poster(palette: AtmosphericPalette, active: Boolean, modifier: Modif
                 val columns = (size.width / gap).toInt()
                 for (row in 0..rows) {
                     val y = (row + .5f) * gap
-                    val color = ContrastPolarityEngine.on(ContrastPolarityEngine.sample(palette, y / size.height)).color
-                    val brightDot = color.copy(alpha = .43f)
-                    val dimDot = color.copy(alpha = .20f)
+                    val sky = ContrastPolarityEngine.sample(palette, y / size.height)
+                    val luma = AtmosphericOptics.spectrumLuma(sky.red, sky.green, sky.blue)
+                    val highlight = AtmosphericOptics.highlightInkMix(luma)
+                    val lightInk = Color(if (luma > 0.42f) AtmosphericOptics.WarmInk else AtmosphericOptics.CoolInk)
+                    val color = spectrumLerp(lightInk, palette.stops.first(), highlight)
+                    val opacity = AtmosphericOptics.markOpacity(luma, 1f, 0f, 0f, highlight)
+                    val brightDot = color.copy(alpha = opacity)
+                    val dimDot = color.copy(alpha = opacity * 0.65f)
                     for (column in 0..columns) {
                         val dot = if ((row * 3 + column) % 5 == 0) brightDot else dimDot
                         drawCircle(dot, radius, Offset((column + .5f) * gap, y))

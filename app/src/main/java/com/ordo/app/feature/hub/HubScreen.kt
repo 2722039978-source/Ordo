@@ -58,26 +58,26 @@ import com.ordo.app.core.designsystem.SwissPill
 import com.ordo.app.core.designsystem.Telemetry
 import com.ordo.app.core.designsystem.examCountdown
 import com.ordo.app.core.designsystem.localInk
+import com.ordo.app.core.domain.ForecastDay
 import com.ordo.app.core.domain.WeatherVector
 import com.ordo.app.core.domain.minutesLabel
 import com.ordo.app.core.domain.shortDateFormat
 import com.ordo.app.core.domain.weekNumber
 import com.ordo.app.core.domain.weekdays
-import com.ordo.app.core.motion.OrdoSharedKeys
 import com.ordo.app.core.motion.OrdoSprings
 import com.ordo.app.feature.shell.OrdoIntent
 import com.ordo.app.feature.shell.OrdoOverlay
 import com.ordo.app.feature.shell.OrdoUiState
-import com.ordo.app.feature.shell.SceneTransition
 import java.time.Instant
 import java.time.LocalDate
 
 @Composable
-fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIntent) -> Unit, pulse: (Offset) -> Unit) {
+fun HubScreen(state: OrdoUiState, dispatch: (OrdoIntent) -> Unit, pulse: (Offset) -> Unit) {
     val palette = state.settings.palette
     val weather = state.weather
     val schedule = state.schedule
     val day = state.todayWeather
+    val upcoming = remember(state.forecast, state.today) { state.forecast.upcomingFrom(state.today) }
     val courses = remember(schedule, state.today) { state.todayCourses }
     val leadingAlert = remember(schedule, day, courses) {
         if (schedule != null && day != null) {
@@ -110,15 +110,15 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
                 Column {
                     Text("天气与日程", color = ink.color, fontSize = 25.sp, fontWeight = FontWeight.Bold)
                     Telemetry("第${state.actualWeek}周 · ${shortDateFormat.format(state.today)}", 12.sp,
-                        transition.anchor(OrdoSharedKeys.WeekTelemetry), color = ink.color.copy(alpha = .82f))
+                        color = ink.color.copy(alpha = .82f))
                 }
                 SwissPill("", { dispatch(OrdoIntent.Open(OrdoOverlay.Palette)) },
                     description = "色票与点阵设置", icon = OrdoGlyph.Palette, ink = ink.color)
             }
         }
         item(key = "forecast") {
-            GlassPanel(palette, transition.anchor(OrdoSharedKeys.WeatherPill, Modifier.fillMaxWidth()), alpha = .65f) {
-                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            GlassPanel(palette, Modifier.fillMaxWidth(), alpha = .65f, padding = PaddingValues(13.dp)) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -138,7 +138,7 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
                             .background(palette.stops[4].copy(alpha = .18f)).padding(9.dp),
                             color = LocalContentColor.current, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
-                    val forecasts = if (expanded) state.forecast else state.forecast.take(2)
+                    val forecasts = if (expanded) upcoming else upcoming.take(2)
                     forecasts.forEach { forecast ->
                         val date = LocalDate.parse(forecast.date)
                         val faded = LocalContentColor.current.copy(alpha = .80f)
@@ -148,10 +148,10 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
                             Telemetry("${forecast.minC}°  ${forecast.maxC}°", 13.sp, weight = FontWeight.SemiBold)
                         }
                     }
-                    if (state.forecast.size > 2) SwissPill(if (expanded) "收起天气" else "查看更多天气 ›", { expanded = !expanded }, compact = true)
+                    if (upcoming.size > 2) SwissPill(if (expanded) "收起天气" else "查看更多天气 ›", { expanded = !expanded }, compact = true)
                     Text(
                         if (weather?.id == "LIVE") "Open-Meteo 预报 · ${minutesLabel(Instant.ofEpochMilli(weather.updatedAt).atZone(state.now.zone).let { it.hour * 60 + it.minute })}更新"
-                        else "离线场景 · 高陵区",
+                        else "离线场景 · ${weather?.district ?: "高陵区"}",
                         fontSize = 10.sp, color = LocalContentColor.current.copy(alpha = .70f)
                     )
                 }
@@ -163,6 +163,10 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
                 Modifier.fillMaxWidth().then(measure).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (state.settings.location != null) {
+                    SwissPill("实况", { dispatch(OrdoIntent.UseLiveWeather) },
+                        active = state.settings.liveWeather, compact = true, ink = ink.color)
+                }
                 WeatherVector.entries.forEach { scene ->
                     SwissPill(scene.label, { dispatch(OrdoIntent.Scene(scene)) },
                         active = !state.settings.liveWeather && state.settings.scene == scene, compact = true, ink = ink.color)
@@ -175,26 +179,24 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
         }
         if (day != null) item(key = "curve") {
             WeatherCourseChart(
-                day, courses, state.minute, palette, transition,
+                day, courses, state.minute, palette,
                 { course -> dispatch(OrdoIntent.Open(OrdoOverlay.Detail(course.id, state.actualWeek, state.today))) }
             )
         }
         if (entry != null && schedule != null) item(key = "next-class") {
-            transition.course(entry.course.id, entry.date, Modifier.fillMaxWidth()) { bounds ->
-                val week = weekNumber(schedule.term.date(), entry.date)
-                GlassPanel(
-                    palette, bounds.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(
-                        role = Role.Button, onClickLabel = "打开课程详情",
-                        onClick = { dispatch(OrdoIntent.Open(OrdoOverlay.Detail(entry.course.id, week, entry.date))) }
-                    ), padding = PaddingValues(13.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Telemetry(entry.status(state.now), 10.sp, color = LocalContentColor.current.copy(alpha = .78f))
-                            Text(entry.course.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        if (entry.course.location.isNotBlank()) Text("@${entry.course.location}", fontSize = 11.sp, maxLines = 1)
+            val week = weekNumber(schedule.term.date(), entry.date)
+            GlassPanel(
+                palette, Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).clickable(
+                    role = Role.Button, onClickLabel = "打开课程详情",
+                    onClick = { dispatch(OrdoIntent.Open(OrdoOverlay.Detail(entry.course.id, week, entry.date))) }
+                ), padding = PaddingValues(13.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Telemetry(entry.status(state.now), 10.sp, color = LocalContentColor.current.copy(alpha = .78f))
+                        Text(entry.course.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
+                    if (entry.course.location.isNotBlank()) Text("@${entry.course.location}", fontSize = 11.sp, maxLines = 1)
                 }
             }
         }
@@ -254,6 +256,9 @@ fun HubScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIn
         item(key = "space") { Spacer(Modifier.height(3.dp)) }
     }
 }
+
+internal fun List<ForecastDay>.upcomingFrom(today: LocalDate): List<ForecastDay> =
+    filter { !LocalDate.parse(it.date).isBefore(today) }.ifEmpty { this }
 
 @Composable
 private fun AirQuality(weather: WeatherForecastEntity, palette: com.ordo.app.core.designsystem.AtmosphericPalette) {

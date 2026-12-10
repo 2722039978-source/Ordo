@@ -185,13 +185,14 @@ fun SwissPill(
     description: String? = null,
     icon: OrdoGlyph? = null,
     ink: Color = LocalContentColor.current,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    inactiveFill: Color = ink.copy(alpha = 0.10f)
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.94f else 1f, OrdoSprings.TactilePill.spec(), label = "胶囊")
     val shape = RoundedCornerShape(50)
-    val fill = if (active) ink else ink.copy(alpha = 0.10f)
+    val fill = if (active) ink else inactiveFill
     val text = if (active) ContrastPolarityEngine.on(ink).color else ink
     Box(
         modifier.graphicsLayer { scaleX = scale; scaleY = scale }

@@ -15,8 +15,10 @@ import com.ordo.app.core.database.OrdoSettings
 import com.ordo.app.core.database.SettingsStore
 import com.ordo.app.core.database.WeatherForecastEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -56,14 +58,17 @@ class WeatherRepository @Inject constructor(
         }
     }
 
-    suspend fun refresh() = refreshLock.withLock {
+    suspend fun refresh(onlyIfStale: Boolean = false): Unit = refreshLock.withLock {
         ensurePresets()
         val options = settings.current()
-        val location = options.location
-        if (options.liveWeather && location != null) {
-            val updated = api.load(location, ZoneId.systemDefault())
-            if (settings.current().location == location) dao.save(listOf(updated))
-        }
+        val location = options.location ?: return@withLock
+        if (!options.liveWeather) return@withLock
+        val now = ZonedDateTime.now()
+        if (onlyIfStale && !dao.get(LIVE_WEATHER).needsLiveRefresh(now)) return@withLock
+
+        val updated = api.load(location, now.zone)
+        val current = settings.current()
+        if (current.liveWeather && current.location == location) dao.save(listOf(updated))
     }
 
     suspend fun locate() {
@@ -114,4 +119,13 @@ class WeatherRepository @Inject constructor(
     private fun choose(values: List<WeatherForecastEntity>, settings: OrdoSettings): WeatherForecastEntity? =
         (if (settings.liveWeather) values.firstOrNull { it.id == LIVE_WEATHER } else null)
             ?: values.firstOrNull { it.id == settings.scene.name }
+}
+
+internal fun WeatherForecastEntity?.needsLiveRefresh(now: ZonedDateTime): Boolean {
+    if (this == null) return true
+    val fetchedAt = Instant.ofEpochMilli(updatedAt)
+    val today = now.toLocalDate()
+    return fetchedAt.atZone(now.zone).toLocalDate() != today ||
+        fetchedAt.isBefore(now.toInstant().minusSeconds(30 * 60L)) ||
+        days().firstOrNull()?.date != today.toString()
 }

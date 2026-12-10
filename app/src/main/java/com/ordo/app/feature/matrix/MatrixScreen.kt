@@ -44,6 +44,7 @@ import com.ordo.app.core.database.StoredSchedule
 import com.ordo.app.core.database.alertsFor
 import com.ordo.app.core.database.coursesOn
 import com.ordo.app.core.designsystem.AtmosphericPalette
+import com.ordo.app.core.designsystem.ContrastPolarityEngine
 import com.ordo.app.core.designsystem.OrdoGlyph
 import com.ordo.app.core.designsystem.SwissPill
 import com.ordo.app.core.designsystem.Telemetry
@@ -51,37 +52,52 @@ import com.ordo.app.core.designsystem.localInk
 import com.ordo.app.core.domain.SectionTimeSlot
 import com.ordo.app.core.domain.dateFormat
 import com.ordo.app.core.domain.minutesLabel
+import com.ordo.app.core.domain.monday
+import com.ordo.app.core.domain.shortDateFormat
 import com.ordo.app.core.domain.weekdays
-import com.ordo.app.core.motion.OrdoSharedKeys
 import com.ordo.app.feature.shell.OrdoIntent
 import com.ordo.app.feature.shell.OrdoMode
 import com.ordo.app.feature.shell.OrdoOverlay
 import com.ordo.app.feature.shell.OrdoUiState
-import com.ordo.app.feature.shell.SceneTransition
 import java.time.LocalDate
 
 private val SlotHeight = 58.dp
-private val Gutter = 48.dp
+private val Gutter = 38.dp
+private val GridPadding = 6.dp
+private val ToolbarPadding = 12.dp
 
 @Composable
-fun MatrixScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (OrdoIntent) -> Unit, export: () -> Unit) {
+fun MatrixScreen(state: OrdoUiState, dispatch: (OrdoIntent) -> Unit, export: () -> Unit) {
     val schedule = state.schedule
     val week = state.week
+    val currentWeek = week == state.actualWeek
     val count = if (state.settings.sevenDays) 7 else 5
+    val dates = remember(schedule?.term, week, count) {
+        schedule?.term?.date()?.monday()?.plusWeeks(week - 1L)?.let { first ->
+            List(count) { first.plusDays(it.toLong()) }
+        }.orEmpty()
+    }
+    val title = if (currentWeek) "第${week}周 周${weekdays[state.today.dayOfWeek.value - 1]}" else "第${week}周 · 非本周"
+    val subtitle = when {
+        currentWeek -> "${dateFormat.format(state.today)} · ${state.weather?.district ?: "本地课表"}"
+        dates.isNotEmpty() -> "${shortDateFormat.format(dates.first())}–${shortDateFormat.format(dates.last())} · 当前第${state.actualWeek}周"
+        else -> "当前第${state.actualWeek}周"
+    }
     val mostUrgent = remember(schedule, state.todayWeather, state.today) {
         val today = state.todayWeather
         if (schedule != null && today != null) schedule.coursesOn(state.today)
             .flatMap { schedule.alertsFor(it, today) }.maxByOrNull { it.kind.priority } else null
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp).padding(top = 12.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = 12.dp)) {
         val (top, position) = localInk(defaultY = .09f)
         Row(
-            Modifier.fillMaxWidth().then(position), verticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().padding(horizontal = ToolbarPadding).then(position),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Column(transition.anchor(OrdoSharedKeys.WeekTelemetry, Modifier.weight(1f))) {
-                Telemetry("第${week}周 周${weekdays[state.today.dayOfWeek.value - 1]}", 18.sp, color = top.color, weight = FontWeight.Bold)
-                Telemetry("${dateFormat.format(state.today)} · ${state.weather?.district ?: "本地课表"}", 10.sp, color = top.color.copy(alpha = .82f))
+            Column(Modifier.weight(1f)) {
+                Telemetry(title, 18.sp, color = top.color, weight = FontWeight.Bold)
+                Telemetry(subtitle, 10.sp, color = top.color.copy(alpha = .82f))
             }
             SwissPill("${count}天", { dispatch(OrdoIntent.Weekends(count == 5)) }, compact = true, ink = top.color)
             SwissPill("", { dispatch(OrdoIntent.Open(OrdoOverlay.Importer(0))) }, compact = true,
@@ -97,7 +113,7 @@ fun MatrixScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (Ord
         } ?: "气象"
         val (bannerInk, bannerPosition) = localInk(defaultY = .17f)
         Row(
-            transition.anchor(OrdoSharedKeys.WeatherPill, Modifier.fillMaxWidth()).then(bannerPosition)
+            Modifier.fillMaxWidth().padding(horizontal = ToolbarPadding).then(bannerPosition)
                 .clip(RoundedCornerShape(12.dp)).background(bannerInk.color.copy(alpha = .09f))
                 .clickable(role = Role.Button, onClickLabel = "打开气象", onClick = { dispatch(OrdoIntent.SwitchMode(OrdoMode.HUB)) })
                 .padding(horizontal = 10.dp, vertical = 9.dp),
@@ -107,41 +123,43 @@ fun MatrixScreen(state: OrdoUiState, transition: SceneTransition, dispatch: (Ord
             Telemetry(banner, 11.sp, color = bannerInk.color)
         }
         if (schedule == null) {
-            Text("正在读取本地课表", Modifier.padding(14.dp), color = top.color)
+            Text("正在读取本地课表", Modifier.padding(horizontal = ToolbarPadding).padding(14.dp), color = top.color)
             return
         }
-        val first = schedule.term.date().plusWeeks(week - 1L)
-        val dates = remember(first, count) { (0 until count).map { first.plusDays(it.toLong()) } }
-        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween,
+        Row(Modifier.fillMaxWidth().padding(horizontal = ToolbarPadding, vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             SwissPill("‹ 上一周", { dispatch(OrdoIntent.SetWeek(week - 1)) }, compact = true, ink = top.color, enabled = week > 1)
-            SwissPill("本周", { dispatch(OrdoIntent.SetWeek(null)) }, compact = true, active = week == state.actualWeek, ink = top.color)
+            SwissPill("本周", { dispatch(OrdoIntent.SetWeek(null)) }, compact = true, active = currentWeek, ink = top.color)
             SwissPill("下一周 ›", { dispatch(OrdoIntent.SetWeek(week + 1)) }, compact = true, ink = top.color, enabled = week < state.totalWeeks)
         }
         DateHeader(dates, state.today)
-        WeekGrid(state, schedule, dates, transition, dispatch, Modifier.weight(1f))
+        WeekGrid(state, schedule, dates, dispatch, Modifier.weight(1f).padding(horizontal = GridPadding))
     }
 }
 
 @Composable
 private fun DateHeader(dates: List<LocalDate>, today: LocalDate) {
     val (ink, measure) = localInk(defaultY = .28f)
-    Row(Modifier.fillMaxWidth().then(measure).height(43.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = GridPadding).then(measure).height(43.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(Modifier.width(Gutter), contentAlignment = Alignment.Center) {
-            Telemetry("${dates.getOrNull(3)?.monthValue ?: today.monthValue}月", 12.sp, color = ink.color, weight = FontWeight.Bold)
+            Telemetry("${dates.first().monthValue}月", 12.sp, color = ink.color, weight = FontWeight.Bold)
         }
-        dates.forEach { date ->
+        dates.forEachIndexed { index, date ->
             Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                 val selected = date == today
-                val text = if (selected) com.ordo.app.core.designsystem.ContrastPolarityEngine.on(ink.color).color else ink.color
-                Row(
-                    Modifier.clip(RoundedCornerShape(50)).background(if (selected) ink.color else Color.Transparent)
+                val text = if (selected) ContrastPolarityEngine.on(ink.color).color else ink.color
+                val day = if (index > 0 && date.dayOfMonth == 1) "${date.monthValue}/1" else date.dayOfMonth.toString()
+                Column(
+                    Modifier.clip(RoundedCornerShape(9.dp)).background(if (selected) ink.color else Color.Transparent)
                         .semantics { contentDescription = if (selected) "今天 ${dateFormat.format(date)}" else dateFormat.format(date) }
-                        .padding(horizontal = 5.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        .padding(horizontal = 4.dp, vertical = 3.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(weekdays[date.dayOfWeek.value - 1], fontSize = 10.sp, color = text)
-                    Telemetry(date.dayOfMonth.toString(), 12.sp, color = text, weight = FontWeight.SemiBold)
+                    Telemetry(weekdays[date.dayOfWeek.value - 1], 10.sp, color = text)
+                    Telemetry(day, 12.sp, color = text, weight = FontWeight.Bold)
                 }
             }
         }
@@ -151,7 +169,7 @@ private fun DateHeader(dates: List<LocalDate>, today: LocalDate) {
 @Composable
 private fun WeekGrid(
     state: OrdoUiState, schedule: StoredSchedule, dates: List<LocalDate>,
-    transition: SceneTransition, dispatch: (OrdoIntent) -> Unit, modifier: Modifier
+    dispatch: (OrdoIntent) -> Unit, modifier: Modifier
 ) {
     val sections = remember(schedule.term) { schedule.term.sections() }
     val palette = state.settings.palette
@@ -163,7 +181,7 @@ private fun WeekGrid(
     BoxWithConstraints(modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
         val columnWidth = (maxWidth - Gutter) / dates.size
         val contentHeight = SlotHeight * sections.size
-        Box(Modifier.fillMaxWidth().height(contentHeight)) {
+        Box(Modifier.fillMaxWidth().padding(bottom = 12.dp).height(contentHeight)) {
             Column(Modifier.fillMaxWidth()) {
                 sections.forEach { section ->
                     val (ink, measure) = localInk(defaultY = .42f)
@@ -180,9 +198,9 @@ private fun WeekGrid(
                             Modifier.fillMaxHeight().width(Gutter).padding(top = 4.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Telemetry(section.node.toString(), 12.sp, color = ink.color, weight = FontWeight.Bold)
-                            Telemetry(minutesLabel(section.startMinutes), 9.sp, color = ink.color.copy(alpha = .84f))
-                            Telemetry(minutesLabel(section.endMinutes), 9.sp, color = ink.color.copy(alpha = .74f))
+                            Telemetry(section.node.toString(), 11.sp, color = ink.color, weight = FontWeight.Bold)
+                            Telemetry(minutesLabel(section.startMinutes), 8.5.sp, color = ink.color.copy(alpha = .84f))
+                            Telemetry(minutesLabel(section.endMinutes), 8.5.sp, color = ink.color.copy(alpha = .74f))
                         }
                     }
                 }
@@ -201,13 +219,11 @@ private fun WeekGrid(
                     val card = Modifier.offset(x = Gutter + columnWidth * dayIndex + 2.dp + laneWidth * placement.lane, y = top + 1.dp)
                         .width((laneWidth - 1.dp).coerceAtLeast(1.dp)).height((end - top - 3.dp).coerceAtLeast(17.dp))
                     key(course.id, date) {
-                        transition.course(course.id, date, card) { bounds ->
-                            CourseBlock(
-                                course, palette, active, course.id in unfinished,
-                                alert.any { it.kind.isRain }, dates.size, bounds
-                            ) {
-                                dispatch(OrdoIntent.Open(OrdoOverlay.Detail(course.id, state.week, date)))
-                            }
+                        CourseBlock(
+                            course, palette, active, course.id in unfinished,
+                            alert.any { it.kind.isRain }, dates.size, card
+                        ) {
+                            dispatch(OrdoIntent.Open(OrdoOverlay.Detail(course.id, state.week, date)))
                         }
                     }
                 }
@@ -216,8 +232,7 @@ private fun WeekGrid(
                 val x = Gutter + columnWidth * todayColumn
                 val y = SlotHeight * slotCoordinate(sections, minute)
                 Canvas(
-                    transition.anchor(OrdoSharedKeys.SpectrumRail,
-                        Modifier.offset(x = x, y = y - 2.dp).width(columnWidth).height(4.dp))
+                    Modifier.offset(x = x, y = y - 2.dp).width(columnWidth).height(4.dp)
                         .semantics { contentDescription = "当前时间 ${minutesLabel(minute)}" }
                 ) {
                     drawLine(palette.stops[4].copy(alpha = .36f), Offset(0f, center.y), Offset(size.width, center.y), 4.dp.toPx(), StrokeCap.Round)
@@ -237,6 +252,9 @@ private fun CourseBlock(
     val fill = palette.courseFill(course.paletteStopIndex, active)
     val (ink, position) = localInk(fill, .52f)
     val shape = RoundedCornerShape(8.dp)
+    val sevenDay = dayCount == 7
+    val textPadding = if (sevenDay) Modifier.padding(horizontal = 3.dp, vertical = 4.dp)
+    else Modifier.padding(start = 4.dp, end = 3.dp, top = 5.dp)
     Box(
         modifier.fillMaxSize().then(position).clip(shape).background(fill).drawBehind {
             drawLine(Color.White.copy(alpha = .18f), Offset(0f, .5.dp.toPx()), Offset(size.width, .5.dp.toPx()), 1.dp.toPx())
@@ -254,10 +272,11 @@ private fun CourseBlock(
                     (if (hasDdl) "，有待办" else "") + if (rain) "，降雨提醒" else ""
             }
     ) {
-        Column(Modifier.padding(start = 4.dp, end = 3.dp, top = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(textPadding, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 course.title, color = ink.color, fontWeight = FontWeight.SemiBold,
-                fontSize = if (dayCount == 7) 10.sp else 11.sp, lineHeight = 13.sp, maxLines = 3, overflow = TextOverflow.Ellipsis
+                fontSize = if (sevenDay) 10.sp else 11.sp, lineHeight = if (sevenDay) 12.sp else 13.sp,
+                maxLines = if (sevenDay && course.endNode > course.startNode) 4 else 3, overflow = TextOverflow.Ellipsis
             )
             if (course.location.isNotBlank()) Text("@${course.location}", color = ink.color.copy(alpha = .86f),
                 fontSize = 9.sp, lineHeight = 11.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)

@@ -1,6 +1,8 @@
 package com.ordo.app.core.database
 
 import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.ordoSettings by preferencesDataStore("ordo-settings")
+internal val GridSpacingOptions = listOf(12, 14, 16, 20)
 
 data class ForecastLocation(val latitude: Double, val longitude: Double, val district: String)
 
@@ -39,8 +42,9 @@ data class OrdoSettings(
 }
 
 @Singleton
-class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
-    private val store = context.ordoSettings
+class SettingsStore internal constructor(private val store: DataStore<Preferences>) {
+    @Inject constructor(@ApplicationContext context: Context) : this(context.ordoSettings)
+
     private val palette = stringPreferencesKey("palette")
     private val field = stringPreferencesKey("operator")
     private val grid = intPreferencesKey("grid")
@@ -60,7 +64,7 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
             OrdoSettings(
                 paletteId = values[palette] ?: AtmosphericPalettes.KyotoDusk.id,
                 fieldOperator = FieldOperator.entries.firstOrNull { it.name == values[field] },
-                gridDp = values[grid]?.takeIf { it in setOf(12, 16, 20) },
+                gridDp = values[grid]?.takeIf { it in GridSpacingOptions },
                 sevenDays = values[weekends] ?: false,
                 mockVision = values[vision] ?: true,
                 scene = WeatherVector.entries.firstOrNull { it.name == values[scene] } ?: WeatherVector.DUSK,
@@ -72,22 +76,19 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
     suspend fun current() = values.first()
 
     suspend fun selectPalette(id: String) {
+        store.edit { it[palette] = AtmosphericPalettes.get(id).id }
+    }
+
+    suspend fun resetPaletteVisualDefaults() {
         store.edit {
-            val next = AtmosphericPalettes.get(id).id
-            if ((it[palette] ?: AtmosphericPalettes.KyotoDusk.id) != next) {
-                it[palette] = next
-                it.remove(field)
-                it.remove(grid)
-            }
+            it.remove(field)
+            it.remove(grid)
         }
     }
     suspend fun selectOperator(operator: FieldOperator) { store.edit { it[field] = operator.name } }
     suspend fun selectGrid(dp: Int) {
-        store.edit {
-            val selected = AtmosphericPalettes.get(it[palette].orEmpty())
-            require(dp == selected.defaultCellDp || dp in setOf(12, 16, 20))
-            if (dp == selected.defaultCellDp) it.remove(grid) else it[grid] = dp
-        }
+        require(dp in GridSpacingOptions)
+        store.edit { it[grid] = dp }
     }
     suspend fun sevenDays(enabled: Boolean) { store.edit { it[weekends] = enabled } }
     suspend fun mockVision(enabled: Boolean) { store.edit { it[vision] = enabled } }
@@ -95,9 +96,12 @@ class SettingsStore @Inject constructor(@ApplicationContext context: Context) {
         store.edit {
             it[scene] = value.name
             it[live] = false
-            it.remove(latitude)
-            it.remove(longitude)
-            it.remove(district)
+        }
+    }
+
+    suspend fun useLiveWeather() {
+        store.edit {
+            if (it[latitude] != null && it[longitude] != null) it[live] = true
         }
     }
 

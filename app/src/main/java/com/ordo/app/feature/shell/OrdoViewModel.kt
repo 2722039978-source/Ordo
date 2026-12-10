@@ -34,6 +34,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -43,7 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class OrdoMode(val label: String, val scrim: Float) {
-    STREAM("光谱流", 0f), MATRIX("课表", 0.64f), HUB("气象", 0.70f)
+    STREAM("光谱流", 0f), MATRIX("课表", 0.72f), HUB("气象", 0.70f)
 }
 
 sealed interface OrdoOverlay {
@@ -88,7 +89,9 @@ sealed interface OrdoIntent {
     data class UsePalette(val id: String) : OrdoIntent
     data class Operator(val operator: FieldOperator) : OrdoIntent
     data class Grid(val dp: Int) : OrdoIntent
+    data object ResetPaletteVisualDefaults : OrdoIntent
     data class Scene(val scene: WeatherVector) : OrdoIntent
+    data object UseLiveWeather : OrdoIntent
     data class MockVision(val enabled: Boolean) : OrdoIntent
     data object Locate : OrdoIntent
     data class Export(val uri: Uri) : OrdoIntent
@@ -130,13 +133,10 @@ class OrdoViewModel @Inject constructor(
     init {
         action("读取本地课表失败") {
             store.ensureSeeded()
-            weather.ensurePresets()
             widgets.scheduleNextBoundary()
         }
         viewModelScope.launch {
-            clock.map { it.toLocalDate() }.collect {
-                if (state.value.forecast.firstOrNull()?.date != it.toString()) weather.ensurePresets()
-            }
+            clock.map { it.toLocalDate() }.distinctUntilChanged().collect { refreshWeatherSilently() }
         }
     }
 
@@ -153,10 +153,20 @@ class OrdoViewModel @Inject constructor(
             is OrdoIntent.UsePalette -> action { settings.selectPalette(event.id); widgets.requestRefresh() }
             is OrdoIntent.Operator -> action { settings.selectOperator(event.operator); widgets.requestRefresh() }
             is OrdoIntent.Grid -> action { settings.selectGrid(event.dp); widgets.requestRefresh() }
+            OrdoIntent.ResetPaletteVisualDefaults -> action {
+                settings.resetPaletteVisualDefaults()
+                widgets.requestRefresh()
+            }
             is OrdoIntent.Scene -> action {
                 locating?.cancel()
                 settings.selectScene(event.scene)
                 weather.ensurePresets()
+                widgets.requestRefresh()
+            }
+            OrdoIntent.UseLiveWeather -> action {
+                locating?.cancel()
+                settings.useLiveWeather()
+                refreshWeatherSilently()
                 widgets.requestRefresh()
             }
             is OrdoIntent.MockVision -> action { settings.mockVision(event.enabled) }
@@ -202,6 +212,11 @@ class OrdoViewModel @Inject constructor(
         controls.update { it.copy(overlay = null, mode = OrdoMode.MATRIX, selectedWeek = null) }
         widgets.requestRefresh()
         notify(if (count == 0) "课表已合并，重复项已跳过" else "已导入 ${count} 项课表与考试")
+    }
+
+    private suspend fun refreshWeatherSilently() {
+        runCatching { weather.refresh(onlyIfStale = true) }
+            .onFailure { if (it is CancellationException) throw it }
     }
 
     private fun locate() {

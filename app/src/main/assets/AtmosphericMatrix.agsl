@@ -79,7 +79,8 @@ half4 main(float2 fragCoord) {
         }
     }
 
-    float seed = hash21(vectorCell + float2(tick * 0.03, ripple * 9.0));
+    float2 seedPoint = vectorCell + float2(tick * 0.03, ripple * 9.0);
+    float seed = hash21(seedPoint);
     float mask = 0.0;
     if (uOperatorMode < 0.5) {
         float digit = floor(clamp(luma * 7.0 + seed * 3.0 + ripple * 5.0, 0.0, 9.99));
@@ -96,21 +97,26 @@ half4 main(float2 fragCoord) {
         float lateral = smoothstep(0.04, 0.08, min(cellUv.x, 1.0 - cellUv.x));
         mask = lateral * (1.0 - smoothstep(thickness - 0.025, thickness + 0.025, scan));
     } else if (seed > 0.46 - ripple * 0.32) {
-        float2 grain = 0.5 + (float2(seed, hash21(cell.yx)) - 0.5) * 0.6;
+        float grainY = hash21(seedPoint.yx + float2(19.19, 71.71));
+        float2 grain = 0.5 + (float2(seed, grainY) - 0.5) * 0.6;
         float grainRadius = ripple > 0.2 ? 0.078 : 0.053;
         float2 distanceToGrain = abs(cellUv - grain);
         mask = 1.0 - smoothstep(grainRadius - 0.016, grainRadius + 0.016,
                                max(distanceToGrain.x, distanceToGrain.y));
     }
 
-    half3 ink = luma > 0.42 ? half3(1.0, 0.98, 0.94) : half3(0.76, 0.85, 0.98);
-    float opacity = (0.11 + 0.17 * luma) * weatherFade + rainHead + ripple * 0.38;
+    half3 lightInk = luma > 0.42 ? half3(255.0, 250.0, 240.0) / 255.0 : half3(194.0, 217.0, 250.0) / 255.0;
+    float highlight = smoothstep(0.68, 0.78, luma);
+    half3 ink = mix(lightInk, uStop0.rgb, half(highlight));
+    float lightOpacity = (0.11 + 0.17 * luma) * weatherFade + rainHead + ripple * 0.38;
+    float darkBase = clamp((0.10 + 0.12 * luma) * weatherFade + rainHead, 0.10, 0.22);
+    float opacity = mix(lightOpacity, mix(darkBase, 0.36, ripple), highlight);
     half3 composite = mix(sky, ink, half(clamp(mask * opacity, 0.0, 0.65)));
 
     if (uMatrixScrim > 0.0) {
         float2 delta = (fragCoord - uResolution * float2(0.5, 0.48)) / uResolution.y;
         float edge = clamp((length(delta) - 0.08) / 0.64, 0.0, 1.0);
-        float shade = min(1.0, uMatrixScrim) * mix(1.0, 0.58, edge);
+        float shade = min(1.0, uMatrixScrim) * mix(1.0, 0.78, edge);
         composite = mix(composite, uStop0.rgb * half(0.65), half(shade));
     }
     return half4(composite, 1.0);
