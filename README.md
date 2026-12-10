@@ -42,6 +42,4 @@ Kyoto Dusk 是默认色票。天空以五个固定色标垂直渐变，叠加可
 
 ## 课表导入
 
-西安工商学院可从教务导入选择学校入口，在内置浏览器登录后打开学生课表，选择学期并读取。核对页会显示教务周历中的第 1 周周一，可手动补填日期并按学校作息调整各节时间。课表备注中的未排课项目会保留为核对提示。
-
 课程支持教务 WebView、文件、AI 识图和手动导入。默认 AI 识图使用离线演示，自有 HTTPS Chat Completions 服务可通过本机 `local.properties` 的 `vision.endpoint`、`vision.model` 和 `vision.apiKey` 配置。
